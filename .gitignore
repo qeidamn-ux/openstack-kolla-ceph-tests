@@ -1,0 +1,3 @@
+logs-*/
+acceptance/acceptance.conf
+acceptance/acceptance_out/

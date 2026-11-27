@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Davide Marino
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# framework.sh - funzioni comuni del collaudo (registro test, evidenze, controlli, fixture)
+# Caricato da acceptance_test.sh; non va eseguito direttamente.
+
+# ---------------------------------------------------------------- registro
+declare -a T_ORDER=()
+declare -A T_LEVEL=() T_CLASS=() T_TAGS=() T_TITLE=() T_COME=() T_ATTESO=() T_CHAP=()
+declare -A T_SCEN=() SCEN_FN=() SCEN_IDS=() SCEN_CLASS=() SCEN_TITLE=()
+declare -A S_STATUS=() S_NOTE=() S_START=() S_STEP=() S_CLOSED=()
+
+# reg ID LIVELLO CLASSE [tag...]
+#   CLASSE: safe (sola lettura) | mut (crea e poi elimina risorse) | intr (interrompe un servizio)
+#           dest (spegne nodi) | man (azione manuale dell'operatore)
+#   TAG: bm (solo bare metal) heavy ext gpu octavia backup tv (richiede immagine di test)
+reg() {
+  local id=$1 lvl=$2 cls=$3; shift 3
+  T_ORDER+=("$id"); T_LEVEL[$id]=$lvl; T_CLASS[$id]=$cls; T_TAGS[$id]=" $* "
+}
+# scen NOME CLASSE "ID ID ..." FUNZIONE "titolo": un unico scenario produce i risultati di piu' ID
+scen() {
+  local name=$1 cls=$2 ids=$3 fn=$4 title=$5 i
+  SCEN_FN[$name]=$fn; SCEN_IDS[$name]=$ids; SCEN_CLASS[$name]=$cls; SCEN_TITLE[$name]=$title
+  for i in $ids; do T_SCEN[$i]=$name; done
+}
+has_tag() { [[ ${T_TAGS[$1]:-} == *" $2 "* ]]; }
+
+load_catalog() {
+  local f=$1 id t c a ch
+  [[ -r $f ]] || return 0
+  while IFS=$'\t' read -r id t c a ch; do
+    [[ $id == id ]] && continue
+    T_TITLE[$id]=$t; T_COME[$id]=$c; T_ATTESO[$id]=$a; T_CHAP[$id]=$ch
+  done <"$f"
+}
+
+
+## DAVE - NO_PROXY per il collaudo: attivo solo se nell'ambiente c'e' un proxy
+setup_no_proxy() {
+  [[ -n ${https_proxy:-${HTTPS_PROXY:-${http_proxy:-${HTTP_PROXY:-}}}} ]] || return 0
+  local l
+  if (( ${TOPO_FROM_LIB:-0} )) && declare -F topo_no_proxy >/dev/null; then l=$(topo_no_proxy)
+  else
+    l="localhost,127.0.0.1,::1,${VIP:-}"
+    local n; for n in "${NODES[@]:-}"; do l+=",$n"; done
+    for n in "${NET_MGMT:-}" "${NET_OVL:-}" "${NET_CPUB:-}" "${NET_CCLU:-}"; do [[ -n $n ]] && l+=",$n.0/24"; done
+  fi
+  local b; for b in "${BMC_HOSTS[@]:-}"; do [[ -n $b ]] && l+=",$b"; done
+  l+="${NO_PROXY_EXTRA:+,$NO_PROXY_EXTRA}"
+  export no_proxy="${no_proxy:+$no_proxy,}$l" NO_PROXY="${NO_PROXY:+$NO_PROXY,}$l"
+}
+## DAVE
+# ---------------------------------------------------------------- log
+log()  { printf '%s %s\n' "$(date +%T)" "$*" | tee -a "${RUN_DIR:-/dev/null}/runner.log" >&2; }
+warn() { log "ATTENZIONE: $*"; }
+die()  { log "ERRORE: $*"; exit 2; }
+elapsed_fmt() { local s=$1; printf '%dm%02ds' $((s/60)) $((s%60)); }
+
+# ---------------------------------------------------------------- contesto del test
+use_test() {
+  T_ID=$1; T_DIR=$EVID_DIR/$T_ID; mkdir -p "$T_DIR"
+  [[ -n ${S_START[$T_ID]:-} ]] || S_START[$T_ID]=$(date +%s)
+  STEP=${S_STEP[$T_ID]:-0}
+}
+set_status() { S_STATUS[$T_ID]=$1; [[ -n ${2:-} ]] && S_NOTE[$T_ID]="${S_NOTE[$T_ID]:+${S_NOTE[$T_ID]} | }$2"; return 0; }
+note()   { S_NOTE[$T_ID]="${S_NOTE[$T_ID]:+${S_NOTE[$T_ID]} | }$*"; }
+skip()   { set_status SKIP "$*"; }
+limite() { set_status LIMITE "$*"; }          # limite noto: va nel verbale come limite, non come FAIL
+registrato() { set_status REGISTRATO "$*"; }  # baseline di prestazioni acquisita
+info()   { echo "INFO|$*" >>"$T_DIR/checks"; }
+
+# chk "descrizione" comando...   (OK se il comando restituisce 0)
+chk() {
+  local d=$1; shift
+  if "$@"; then echo "OK|$d" >>"$T_DIR/checks"; return 0
+  else echo "KO|$d" >>"$T_DIR/checks"; return 1; fi
+}
+# controlli sull'ultimo output
+last_has() { grep -Eq -- "$1" <<<"$LAST"; }
+last_not() { ! grep -Eq -- "$1" <<<"$LAST"; }
+last_eval() { LAST="$LAST" bash -c "$1"; }   # espressione bash che usa $LAST
+last_rc0() { [[ ${LAST_RC:-1} -eq 0 ]]; }
+last_rc()  { [[ ${LAST_RC:-1} -ne 0 ]]; }
+# numeri
+num_eq() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0==b+0)}'; }
+num_ge() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>=b+0)}'; }
+num_le() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0<=b+0)}'; }
+num_near() { awk -v a="$1" -v b="$2" -v t="${3:-0.15}" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d<=b*t)}'; }
+
+# chk_hw: confronto con le dimensioni dell'hardware reale (CPU, RAM, dischi, capacita', velocita').
+# Sul ferro e' un controllo vero; in ambiente lab (VM piccole) viene solo annotato.
+chk_hw() {
+  if [[ ${ENV_TYPE:-baremetal} == baremetal ]]; then chk "$@"
+  else info "[lab, solo informativo] $1"; return 0; fi
+}
+
+# metrica numerica da riportare nel verbale
+metric() { printf '%s\t%s\t%s\t%s\n' "$T_ID" "$1" "$2" "${3:-}" >>"$RUN_DIR/metrics.tsv"; info "metrica $1 = $2 ${3:-}"; }
+
+# ---------------------------------------------------------------- esecuzione con evidenza
+# core: ev_run ETICHETTA DESCRIZIONE comando...
+ev_run() {
+  local label=$1 desc=$2; shift 2
+  STEP=$((STEP+1)); S_STEP[$T_ID]=$STEP
+  local f; f=$(printf '%s/%s_%02d_%s.txt' "$T_DIR" "$T_ID" "$STEP" "${label//[^A-Za-z0-9_.-]/_}")
+  local t0 t1 rc out err
+  out=$(mktemp); err=$(mktemp)
+  { echo "# $(date -Is)  eseguito da $(hostname -s)"; echo "# COMANDO: $desc"; echo "# ---"; } >"$f"
+  t0=$(date +%s.%N)
+  if [[ -n ${EV_TIMEOUT:-} && $(type -t "$1") == file ]]; then timeout "$EV_TIMEOUT" "$@" >"$out" 2>"$err"; else "$@" >"$out" 2>"$err"; fi
+  rc=$?
+  t1=$(date +%s.%N)
+  cat "$out" >>"$f"
+  [[ -s $err ]] && { echo "# --- stderr"; cat "$err"; } >>"$f"
+  LAST_SECS=$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.1f", b-a}')
+  echo "# RC: $rc  durata: ${LAST_SECS}s" >>"$f"
+  LAST=$(cat "$out"); LAST_ERR=$(cat "$err"); LAST_RC=$rc; LAST_FILE=$f
+  rm -f "$out" "$err"
+  echo "$f" >>"$T_DIR/files.lst"
+  return $rc
+}
+ev()  { local l=$1; shift; ev_run "$l" "$*" "$@"; }
+# evn NODO ETICHETTA "comando shell"  (eseguito sul nodo)
+evn() { local n=$1 l=$2; shift 2; ev_run "${l}_$n" "[$n] $*" nx "$n" "$*"; }
+# evs ETICHETTA "comando shell"  (in locale, con bash -c)
+evs() { local l=$1; shift; ev_run "$l" "$*" bash -c "$*"; }
+# openstack con timeout implicito
+evo() { local l=$1; shift; ev_run "$l" "openstack $*" openstack "$@"; }
+# comando da kolla host (deploy host)
+evk() { local l=$1; shift; ev_run "$l" "[$KOLLA_HOST] $*" nx "$KOLLA_HOST" "source $KOLLA_VENV/bin/activate 2>/dev/null; cd $KOLLA_ETC 2>/dev/null; $*"; }
+# ceph/rbd/rados (cx = ceph exec)
+evc() { local l=$1; shift; ev_run "$l" "ceph-host: $*" cx "$*"; }
+# su tutti i nodi: evall ETICHETTA "comando"; riempie OUT_N[nodo] e RC_N[nodo]
+declare -A OUT_N=() RC_N=()
+evall() {
+  local l=$1; shift; local n rc all=""; local worst=0
+  for n in "${NODES[@]}"; do
+    if evn "$n" "$l" "$*"; then rc=0; else rc=$?; fi
+    OUT_N[$n]=$LAST; RC_N[$n]=$rc; (( rc > worst )) && worst=$rc
+    all+="== $n ==
+$LAST
+"
+  done
+  LAST=$all; return $worst
+}
+# ripete un comando finche' riesce (o scade il tempo): wait_for TIMEOUT STEP comando...
+wait_for() {
+  local to=$1 st=$2; shift 2; local t0=$SECONDS
+  while ! "$@" >/dev/null 2>&1; do
+    (( SECONDS - t0 >= to )) && return 1
+    sleep "$st"
+  done
+  WAITED=$((SECONDS - t0)); return 0
+}
+
+# ---------------------------------------------------------------- accesso ai nodi
+# password di MariaDB: letta una volta sola dal nodo di deploy (passwords.yml esiste solo li');
+# nei comandi si scrive @@DBPASS@@: viene sostituita solo all'esecuzione e non finisce nelle evidenze
+dbpass() {
+  [[ -n ${_DBP:-} ]] || _DBP=$(nx_raw "$KOLLA_HOST" "awk '/^database_password:/{print \$2}' /etc/kolla/passwords.yml")
+  printf '%s' "$_DBP"
+}
+nx_raw() {
+  local n=$1; shift; local cmd="$*"
+  if [[ -n ${SELF:-} && $n == "$SELF" ]]; then
+    bash -lc "$cmd"
+  else
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$n" "bash -lc $(printf '%q' "$cmd")"
+  fi
+}
+nx() {  # nx NODO "comando"
+  local n=$1; shift; local cmd="$*"
+  if [[ $cmd == *@@DBPASS@@* ]]; then local p; p=$(dbpass); cmd=${cmd//@@DBPASS@@/$p}; fi
+  nx_raw "$n" "$cmd"
+}
+node_idx() { local i; for i in "${!NODES[@]}"; do [[ ${NODES[$i]} == "$1" ]] && { echo "$i"; return; }; done; echo -1; }
+net_ip() { # net_ip PREFISSO INDICE -> 10.0.40.12 (ultimo ottetto = quello dell'IP di management del nodo)
+  ## DAVE - con la topologia caricata l'IP del nodo viene da li' (topology.conf: puo' non seguire lo schema)
+  if (( ${TOPO_FROM_LIB:-0} )) && declare -F overlay_ip >/dev/null; then
+    case "$1" in
+      "$NET_MGMT") mgmt_ip "${NODES[$2]}" ;;
+      "$NET_OVL")  overlay_ip "${NODES[$2]}" ;;
+      "$NET_CPUB") cephpub_ip "${NODES[$2]}" ;;
+      "$NET_CCLU") cephclu_ip "${NODES[$2]}" ;;
+      *) echo "$1.$(node_octet "${NODES[$2]}")" ;;
+    esac
+  ## DAVE
+  elif (( ${TOPO_FROM_LIB:-0} )); then echo "$1.$(node_octet "${NODES[$2]}")"
+  else echo "$1.$((HOST_OCTET_BASE + $2 + 1))"; fi
+}
+peer_of() { local i; i=$(node_idx "$1"); echo "${NODES[$(( (i+1) % ${#NODES[@]} ))]}"; }
+other_node() { # un nodo diverso da quelli indicati (e preferibilmente da SELF e CEPH_HOST)
+  local c n skipl=" $* "
+  for n in "${NODES[@]}"; do
+    [[ $skipl == *" $n "* ]] && continue
+    [[ $n == "${SELF:-}" || $n == "$CEPH_HOST" ]] && continue
+    echo "$n"; return
+  done
+  for n in "${NODES[@]}"; do [[ $skipl == *" $n "* ]] || { echo "$n"; return; }; done
+}
+node_alive() { ssh "${SSH_OPTS[@]}" -o ConnectTimeout=4 "$SSH_USER@$1" true 2>/dev/null; }
+
+# ceph: usa il client locale se funziona, altrimenti cephadm shell sul nodo CEPH_HOST
+cx() {
+  if [[ $CEPH_MODE == local ]]; then bash -c "$*"
+  else nx "$CEPH_HOST" "cephadm shell -- bash -c $(printf '%q' "$*") 2>/dev/null"; fi
+}
+
+# ---------------------------------------------------------------- BMC / IPMI
+ipmi() { # ipmi NODO azione   (azione: status|on|off|soft|cycle)
+  local n=$1 a=$2 i; i=$(node_idx "$n")
+  local host=${BMC_HOSTS[$i]:-}
+  [[ -n $host && -n ${IPMI_USER:-} && -n ${IPMI_PASS:-} ]] || return 99
+  IPMI_PASSWORD="$IPMI_PASS" ipmitool -I lanplus -H "$host" -U "$IPMI_USER" -E chassis power "$a"
+}
+have_ipmi() { command -v ipmitool >/dev/null 2>&1 && [[ -n ${BMC_HOSTS[0]:-} && -n ${IPMI_USER:-} && -n ${IPMI_PASS:-} ]]; }
+redfish() { # redfish NODO percorso
+  local n=$1 p=$2 i; i=$(node_idx "$n")
+  curl -sk -m 20 -u "$IPMI_USER:$IPMI_PASS" "https://${BMC_HOSTS[$i]}$p"
+}
+
+# ---------------------------------------------------------------- operazioni manuali
+# manual "istruzioni"   (se --interactive chiede l'esito, altrimenti registra MANUALE)
+manual() {
+  local instr=$1
+  printf '%s\n' "$instr" >"$T_DIR/${T_ID}_istruzioni.txt"
+  echo "$T_DIR/${T_ID}_istruzioni.txt" >>"$T_DIR/files.lst"
+  if [[ ${INTERACTIVE:-0} -eq 1 && -t 0 ]]; then
+    echo; echo "=== $T_ID - ${T_TITLE[$T_ID]:-} (azione manuale) ==="; echo "$instr"; echo
+    local r nt
+    read -r -p "Esito [p=PASS f=FAIL s=salta, invio=lascia da fare]: " r
+    case $r in
+      p|P) read -r -p "Nota/evidenza (opzionale): " nt; echo "OK|esito dichiarato dall'operatore: ${nt:-nessuna nota}" >>"$T_DIR/checks"; set_status PASS "manuale, operatore $(whoami)${nt:+: $nt}";;
+      f|F) read -r -p "Motivo: " nt; echo "KO|esito dichiarato dall'operatore: ${nt:-nessuna nota}" >>"$T_DIR/checks"; set_status FAIL "manuale: $nt";;
+      s|S) set_status SKIP "saltato dall'operatore";;
+      *)   set_status MANUALE "azione manuale da eseguire";;
+    esac
+  else
+    set_status MANUALE "azione manuale: vedere ${T_ID}_istruzioni.txt; registrare l'esito con --record"
+  fi
+}
+
+# ---------------------------------------------------------------- registro risorse e pulizia
+res_add() { echo "$1|$2" >>"$RUN_DIR/resources.txt"; }   # tipo|identificativo
+cleanup_run() {
+  local f=$1/resources.txt t i
+  [[ -s $f ]] || return 0
+  log "pulizia risorse di prova ($(wc -l <"$f") voci)"
+  tac "$f" | while IFS='|' read -r t i; do
+    case $t in
+      server)   openstack server delete --wait "$i" ;;
+      volume)   openstack volume set --state available "$i" 2>/dev/null; openstack volume delete --purge "$i" ;;
+      snapshot) openstack volume snapshot delete --force "$i" ;;
+      backup)   openstack volume backup delete --force "$i" ;;
+      image)    openstack image delete "$i" ;;
+      fip)      openstack floating ip delete "$i" ;;
+      router)   openstack router unset --external-gateway "$i" 2>/dev/null
+                for s in $(openstack router show "$i" -f value -c interfaces_info 2>/dev/null | grep -o '"subnet_id": "[^"]*"' | cut -d'"' -f4); do openstack router remove subnet "$i" "$s"; done
+                openstack router delete "$i" ;;
+      port)     openstack port delete "$i" ;;
+      subnet)   openstack subnet delete "$i" ;;
+      network)  openstack network delete "$i" ;;
+      sg)       openstack security group delete "$i" ;;
+      keypair)  openstack keypair delete "$i" ;;
+      flavor)   openstack flavor delete "$i" ;;
+      stack)    openstack stack delete -y --wait "$i" ;;
+      secret)   openstack secret delete "$i" ;;
+      sgroup)   openstack server group delete "$i" ;;
+      lb)       openstack loadbalancer delete --cascade --wait "$i" ;;
+      aggregate) openstack aggregate delete "$i" ;;
+      user)     openstack user delete "$i" ;;
+      project)  openstack project delete "$i" ;;
+      segment)  openstack segment delete "$i" ;;
+      vtype)    openstack volume type delete "$i" ;;
+      rbd)      cx "rbd rm $i" ;;
+      pool)     cx "ceph config set mon mon_allow_pool_delete true; ceph osd pool delete $i $i --yes-i-really-really-mean-it; ceph config set mon mon_allow_pool_delete false" ;;
+      nodefile) nx "${i%%:*}" "rm -rf ${i#*:}" ;;
+      localfile) rm -rf "$i" ;;
+      massprefix) for s in $(openstack server list --name "^$i" -f value -c ID); do openstack server delete "$s"; done ;;
+    esac >/dev/null 2>&1 || true
+  done
+  : >"$f.done"; mv "$f" "$f.done"
+}
+
+# ---------------------------------------------------------------- fixture OpenStack
+FX_NET=""; FX_NETID=""; FX_SUB=""; FX_KEY=""; FX_SG=""; FX_IMG=""; FX_IMGUSER=""
+declare -A KEY_ON_HOST=()
+
+os_ok() { openstack token issue -f value -c id >/dev/null 2>&1; }
+
+fx_image() {   # immagine di prova (cirros): usa quella presente o la carica
+  [[ -n $FX_IMG ]] && return 0
+  if openstack image show "$IMAGE_NAME" >/dev/null 2>&1; then FX_IMG=$IMAGE_NAME; FX_IMGUSER=$IMAGE_USER; return 0; fi
+  local f=$CIRROS_IMG
+  if [[ -z $f || ! -r $f ]]; then
+    f=$RUN_DIR/cirros.img
+    curl -sfL -m 120 -o "$f" "$CIRROS_URL" || { LAST="immagine cirros non disponibile (impostare CIRROS_IMG)"; return 1; }
+  fi
+  openstack image create --disk-format qcow2 --container-format bare --public --file "$f" "$IMAGE_NAME" >/dev/null || return 1
+  FX_IMG=$IMAGE_NAME; FX_IMGUSER=$IMAGE_USER; return 0
+}
+fx_key() {
+  [[ -n $FX_KEY ]] && return 0
+  [[ -r $RUN_DIR/key ]] || ssh-keygen -q -t ed25519 -N '' -f "$RUN_DIR/key" >/dev/null
+  openstack keypair create --public-key "$RUN_DIR/key.pub" "$P-key" >/dev/null || return 1
+  res_add keypair "$P-key"; FX_KEY=$P-key
+}
+fx_sg() {
+  [[ -n $FX_SG ]] && return 0
+  openstack security group create "$P-sg" --description "collaudo" >/dev/null || return 1
+  res_add sg "$P-sg"
+  openstack security group rule create --ingress --protocol icmp "$P-sg" >/dev/null
+  openstack security group rule create --ingress --protocol tcp --dst-port 22 "$P-sg" >/dev/null
+  openstack security group rule create --ingress --protocol tcp --dst-port 5001 "$P-sg" >/dev/null
+  openstack security group rule create --ingress --protocol udp --dst-port 5001 "$P-sg" >/dev/null
+  openstack security group rule create --ingress --remote-group "$P-sg" --protocol any "$P-sg" >/dev/null 2>&1
+  FX_SG=$P-sg
+}
+fx_net() {
+  [[ -n $FX_NET ]] && return 0
+  FX_NETID=$(openstack network create "$P-net" -f value -c id) || return 1
+  res_add network "$P-net"
+  FX_SUB=$(openstack subnet create --network "$P-net" --subnet-range "$TEST_CIDR" "$P-sub" -f value -c id) || return 1
+  res_add subnet "$P-sub"; FX_NET=$P-net
+}
+fx_all() { fx_image && fx_key && fx_sg && fx_net; }
+
+# vm_up NOME [--flavor F] [--image I] [--host NODO] [--user U] [--vol ID] [altri argomenti openstack]
+# Crea la VM, attende ACTIVE; imposta VM_ID. Il risultato e' in LAST.
+vm_up() {
+  local name=$1; shift
+  local flavor=$FLAVOR_TINY img=$FX_IMG user=$FX_IMGUSER host="" net=$FX_NET extra=()
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --flavor) flavor=$2; shift 2;;
+      --image) img=$2; shift 2;;
+      --user) user=$2; shift 2;;
+      --host) host=$2; shift 2;;
+      --net) net=$2; shift 2;;
+      *) extra+=("$1"); shift;;
+    esac
+  done
+  local az=(); [[ -n $host ]] && az=(--availability-zone "nova:$host")
+  VM_USER[$name]=$user
+  if ev "vm_$name" openstack server create --wait -f value -c id --flavor "$flavor" --image "$img" \
+        --network "$net" --key-name "$FX_KEY" --security-group "$FX_SG" "${az[@]}" "${extra[@]}" "$P-$name"; then
+    VM_ID[$name]=$(tail -n1 <<<"$LAST"); res_add server "$P-$name"; return 0
+  fi
+  res_add server "$P-$name"; return 1
+}
+declare -A VM_ID=() VM_USER=() VM_IPC=() VM_HOSTC=()
+vm_ip()   { local n=$1; [[ -n ${VM_IPC[$n]:-} ]] || VM_IPC[$n]=$(openstack server show "$P-$n" -f value -c addresses | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n1); echo "${VM_IPC[$n]}"; }
+vm_host() { openstack server show "$P-$1" -f value -c OS-EXT-SRV-ATTR:host; }
+vm_status() { openstack server show "$P-$1" -f value -c status; }
+vm_down() { openstack server delete --wait "$P-$1" >/dev/null 2>&1; unset 'VM_IPC[$1]'; }
+# esecuzione dentro la VM, dal namespace ovnmeta dell'hypervisor che la ospita
+vm_exec() {  # vm_exec NOME "comando"  [rete-id]
+  local n=$1 cmd=$2 netid=${3:-$FX_NETID} h ip u
+  h=$(vm_host "$n"); ip=$(vm_ip "$n"); u=${VM_USER[$n]:-$FX_IMGUSER}
+  [[ -n $h && -n $ip ]] || return 3
+  if [[ -z ${KEY_ON_HOST[$h]:-} ]]; then
+    if [[ -n ${SELF:-} && $h == "$SELF" ]]; then cp "$RUN_DIR/key" "/tmp/$P-key"
+    else scp "${SSH_OPTS[@]}" -q "$RUN_DIR/key" "$SSH_USER@$h:/tmp/$P-key"; fi
+    nx "$h" "chmod 600 /tmp/$P-key"; res_add nodefile "$h:/tmp/$P-key"; KEY_ON_HOST[$h]=1
+  fi
+  nx "$h" "ip netns exec ovnmeta-$netid ssh -i /tmp/$P-key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=6 -o BatchMode=yes -o LogLevel=ERROR $u@$ip $(printf '%q' "$cmd")"
+}
+vm_ping_from_ns() { # ping dal namespace ovnmeta (senza ssh) verso l'IP di una VM
+  local h=$1 ip=$2 netid=${3:-$FX_NETID}; shift 3
+  nx "$h" "ip netns exec ovnmeta-$netid ping $* $ip"
+}
+vm_wait_ssh() { local n=$1 to=${2:-240}; wait_for "$to" 5 vm_exec "$n" true; }
+vm_wait_status() { local n=$1 want=$2 to=${3:-300}; wait_for "$to" 3 bash -c "[[ \$(openstack server show '$P-$n' -f value -c status) == '$want' ]]"; }
+
+# ---------------------------------------------------------------- utenti e progetti temporanei
+MEMBER_PRJ=""; MEMBER_USER=""; MEMBER_PASS=""
+fx_member() {
+  [[ -n $MEMBER_USER ]] && return 0
+  MEMBER_PASS=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20)
+  openstack project create "$P-prj" >/dev/null || return 1; res_add project "$P-prj"
+  openstack user create --password "$MEMBER_PASS" --project "$P-prj" "$P-member" >/dev/null || return 1; res_add user "$P-member"
+  openstack role add --project "$P-prj" --user "$P-member" member >/dev/null || return 1
+  MEMBER_PRJ=$P-prj; MEMBER_USER=$P-member
+}
+as_member() {   # as_member comando openstack ...
+  OS_USERNAME=$MEMBER_USER OS_PASSWORD=$MEMBER_PASS OS_PROJECT_NAME=$MEMBER_PRJ \
+  OS_PROJECT_ID="" OS_TENANT_ID="" OS_TENANT_NAME="" OS_USER_DOMAIN_NAME=${OS_USER_DOMAIN_NAME:-Default} \
+  OS_PROJECT_DOMAIN_NAME=${OS_PROJECT_DOMAIN_NAME:-Default} OS_PROJECT_DOMAIN_ID="" OS_USER_DOMAIN_ID="" \
+  "$@"
+}
+evm() { local l=$1; shift; ev_run "$l" "[come $MEMBER_USER] $*" as_member "$@"; }
+
+# ---------------------------------------------------------------- verifiche di servizio (usate da piu' test)
+vip_holder() {
+  local n
+  for n in "${NODES[@]}"; do
+    if nx "$n" "ip -4 -o addr show | grep -q ' $VIP/'" 2>/dev/null; then echo "$n"; return 0; fi
+  done; return 1
+}
+api_ports_ok() {   # ogni porta API risponde sul VIP (qualsiasi codice HTTP != 000)
+  local p bad=0 c
+  for p in "${API_PORTS[@]}"; do
+    c=$(curl -s -o /dev/null -m 6 -w '%{http_code}' "http://$VIP:$p/") || c=000
+    [[ $c == 000 ]] && { echo "porta $p: nessuna risposta"; bad=1; } || echo "porta $p: HTTP $c"
+  done; return $bad
+}
+ceph_health_ok() { cx "ceph health" 2>/dev/null | grep -q '^HEALTH_OK'; }
+wait_ceph_ok() { wait_for "${1:-600}" 10 ceph_health_ok; }
+wait_node_up() { wait_for "${2:-900}" 10 node_alive "$1"; }
+wait_node_down() { wait_for "${2:-180}" 3 bash -c "! ssh ${SSH_OPTS[*]} -o ConnectTimeout=3 $SSH_USER@$1 true 2>/dev/null"; }
+galera_size() { nx "$1" "docker exec mariadb mysql -uroot -p@@DBPASS@@ -N -e \"SHOW STATUS LIKE 'wsrep_cluster_size'\" 2>/dev/null" | awk '{print $2}'; }
+
+# pyj 'espressione python su d': legge il JSON in $LAST (stampa il risultato; vuoto se errore)
+pyj() {
+  LAST_JSON="$LAST" python3 -c 'import json,os,sys
+d=json.loads(os.environ["LAST_JSON"])
+print(eval(sys.argv[1]))' "$1" 2>/dev/null
+}

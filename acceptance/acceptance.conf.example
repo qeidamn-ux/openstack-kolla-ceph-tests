@@ -1,0 +1,119 @@
+# acceptance.conf - configurazione del collaudo (copiare in acceptance.conf e adattare)
+# I valori di default coincidono con il progetto (piano VLAN e indirizzi del capitolo 3).
+# Se il pacchetto DEPLOY e' raggiungibile, nodi, reti e VLAN vengono letti dalla sua lib_topology.sh
+# (sorgente unica) e i valori di NODES/NET_*/VLAN_*/VIP qui sotto sono solo il ripiego.
+
+# --- ambiente ------------------------------------------------------------
+ENV_TYPE=baremetal            # baremetal | lab. In lab i test [Bare metal] risultano SKIP e i confronti con l'hardware
+                              # (CPU, RAM, dischi, capacita', banda) sono solo informativi. Con LAB_MODE=1 nell'ambiente passa a lab da solo.
+SUITE_DIR=""                 # cartella del pacchetto DEPLOY sul nodo di deploy (solo per OPS-05: 00 --verify-only)
+TOPOLOGY_LIB=""               # percorso di lib_topology.sh; vuoto = cerca in $DEPLOY_DIR e in ../../OPENSTACK_deploy_*
+
+# --- nodi e reti -----------------------------------------------------------
+NODES=(node01 node02 node03)
+SSH_USER=root
+SSH_KEY=""                    # chiave privata per ssh verso i nodi; vuoto = DEPLOY_KEY di lib_topology.sh
+HOST_OCTET_BASE=10            # node01 -> .11, node02 -> .12, node03 -> .13
+NET_MGMT=10.0.10              # VLAN 10
+NET_OVL=10.0.20               # VLAN 20 overlay Geneve
+NET_CPUB=10.0.40              # VLAN 40 Ceph public
+NET_CCLU=10.0.50              # VLAN 50 Ceph cluster
+VIP=10.0.10.100
+GW_MGMT=10.0.10.1
+BOND_API=bond0                # OpenStack: VLAN 10, 20, 30
+BOND_CEPH=bond1               # Ceph: VLAN 40, 50
+VLAN_MGMT=10; VLAN_OVL=20; VLAN_EXT=30; VLAN_CPUB=40; VLAN_CCLU=50
+## DAVE
+# Nomi delle interfacce VLAN sui nodi (ripiego: vlan<ID>). Con il pacchetto DEPLOY raggiungibile
+# vengono letti da li' (IF_MGMT, IF_OVERLAY, ... e ifaces.conf): qui servono solo senza topologia.
+#IFN_MGMT=vlan10; IFN_OVL=vlan20; IFN_EXT=vlan30; IFN_CPUB=vlan40; IFN_CCLU=vlan50
+## DAVE
+
+# --- valori attesi (HW-01, CEPH-09, ...) -----------------------------------
+EXP_SOCKETS=1
+EXP_CORES_PER_SOCKET=28
+EXP_RAM_GB=512
+EXP_DISKS=2
+EXP_DISK_GB=960
+EXP_OSDS_PER_NODE=auto        # numero di OSD per nodo (CEPH-02); auto = stesso numero su tutti i nodi
+EXP_OSD_ENCRYPTED=yes         # OSD cifrati (dm-crypt/LUKS, 01b con OSD_ENCRYPT=yes); no se il deploy e' stato fatto con OSD_ENCRYPT=no
+EXP_USABLE_TB=0.96            # capacita' utile Ceph con replica 3 (CEPH-09)
+EXP_LINK_GBPS=10              # NET-06: velocita' per flusso
+CHRONY_MAX_OFFSET_MS=50
+HA_FAILOVER_MAX_S=15          # HA-06: tempo massimo per lo spostamento del VIP
+API_PORTS=(5000 9292 8774 9696 8776 8780 8004 9311 80)
+
+# --- Kolla / OpenStack -------------------------------------------------------
+KOLLA_HOST=node01             # nodo da cui si lanciano i comandi kolla-ansible
+KOLLA_VENV=/opt/kolla-venv
+KOLLA_ETC=/etc/kolla
+KOLLA_SSH_KEY=/root/.ssh/id_ed25519_kolla   # chiave con cui kolla-ansible (su node01) raggiunge i nodi: la crea il 01
+MULTINODE=/etc/kolla/multinode
+OPENRC=/root/admin-openrc.sh  # letto dal runner se esiste (altrimenti usare l'ambiente gia' caricato)
+CEPH_HOST=node01              # nodo su cui eseguire "cephadm shell" se il client ceph non e' locale
+
+# --- immagini e flavor di prova ---------------------------------------------
+IMAGE_NAME=cirros
+IMAGE_USER=cirros
+CIRROS_IMG=""                 # file locale; se vuoto si usa l'immagine gia' in Glance o si scarica da CIRROS_URL
+CIRROS_URL=https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img
+FLAVOR_TINY=m1.tiny; FLAVOR_SMALL=m1.small; FLAVOR_MEDIUM=m1.medium; FLAVOR_LARGE=m1.large
+TEST_CIDR=10.77.0.0/24
+# Immagine con iperf3, fio e iputils-ping (vedere tools/make_testvm_image.sh). Senza di essa
+# i test OVN-07, PRF-03..06, PRF-09 e RES-01 risultano SKIP.
+TESTVM_IMAGE=""               # nome in Glance, es. os-testvm
+TESTVM_USER=ubuntu
+
+# --- rete provider / tenant (OVN-10, OVN-11, NET-12, SCR-01) ---------------
+EXT_CIDR=""                   # subnet fornita dall'ente di rete, es. 192.168.30.0/24 [DA CONFERMARE]
+EXT_GW=""
+EXT_POOL_START=""
+EXT_POOL_END=""
+EXT_PHYSNET=physnet1
+EXT_CLIENT_HOST=""            # host sulla rete tenant (ssh), per NET-12 e SCR-01 se il runner non e' li'
+
+# --- BMC (test distruttivi, MSK-*, RES-*, CEPH-11, HA-07..10) -------------
+BMC_HOSTS=()                      # IP BMC nello stesso ordine dei nodi, es. (10.0.99.11 10.0.99.12 10.0.99.13)
+IPMI_USER=""
+IPMI_PASS=""                  # meglio: export ACC_IPMI_PASS=... prima di lanciare
+FULL_SHUTDOWN_MODE=soft       # soft (ACPI) | off (brusco) per HA-10 e RES-10
+
+# --- servizi opzionali ------------------------------------------------------
+HAVE_OCTAVIA=auto             # auto | yes | no
+LB_PROVIDER=ovn               # provider usato da LBA-01..04: ovn | amphora
+                              # ovn: SOURCE_IP_PORT + health TCP, niente amphora/failover, VIP via gateway
+LB_FIP=auto                   # auto | yes | no: LBA-05 prova il FIP sulla porta del VIP (serve rete ext)
+HAVE_CINDER_BACKUP=auto
+HAVE_MASAKARI=auto
+MASAKARI_NO_FENCING=auto      # auto | yes | no: auto legge disable_ipmi_check da masakari_hostmonitor
+                              # yes => Fase A senza fencing: MSK-09/MSK-14 registrano LIMITE, non FAIL
+
+# --- GPU (solo se esiste un nodo GPU nel cluster) ----------------------------
+GPU_NODE=""                   # es. gpu01; vuoto = test GPU-* in SKIP
+GPU_NODE2=""                  # secondo nodo con GPU libera (GPU-08)
+GPU_FLAVOR=gpu.pt
+GPU_COUNT=2
+GPU_IMAGE=""                  # immagine con driver NVIDIA (GPU-05)
+GPU_IMAGE_USER=ubuntu
+GPU_STRESS_CMD="gpu_burn 3600"  # carico per GPU-10 (nella VM)
+GPU_STRESS_SECS=3600
+GPU_MODEL_REGEX='NVIDIA'        # espressione che deve comparire nel nome del modello (GPU-01, GPU-05)
+GPU_MEM_REGEX='[0-9]{5} MiB'     # memoria per GPU attesa nell'output di nvidia-smi
+GPU_POWER_REGEX='[0-9]+\.[0-9]+ W'  # limite di potenza atteso
+
+# --- sicurezza -------------------------------------------------------------
+# Porte TCP che possono essere in ascolto sui nodi (SCR-01). Intervalli: 6800-7300.
+# 9998-9999 Skyline, 15868 Masakari API, 2224/3121 pacemaker, 8765 agente cephadm: da confermare al primo giro.
+ALLOWED_PORTS="22 80 443 2224 3121 3300 3306 4369 4444 4567 4568 5000 5672 6080 6641 6642 6789 6800-7300 8000 8004 8443 8774 8775 8776 8780 9090-9100 9283 9292 9311 9696 15672 25672 3000 9093 9094 9095 9926 9100 9980 9998 9999 15868 8765"
+ALLOWED_IMAGE_REGEX='^(quay\.io/openstack\.kolla/.*:2025\.1|quay\.io/ceph/.*|quay\.io/prometheus/.*|docker\.io/grafana/.*|quay\.io/prometheus-community/.*)'
+## DAVE - download.cirros-cloud.net: immagine di prova (con proxy, deve passare dal proxy)
+EGRESS_URLS="https://quay.io https://download.docker.com http://archive.ubuntu.com https://pypi.org https://opendev.org https://github.com https://download.cirros-cloud.net"
+## DAVE
+
+# --- backup (OPS-04) ---------------------------------------------------------
+BACKUP_DEST=""                # es. utente@host:/percorso/ fuori dai nodi; se vuoto e il runner e' un nodo: MANUALE
+
+# --- parametri di carico -----------------------------------------------------
+E2E4_VMS=15
+E2E5_MAX_VMS=60               # tetto di sicurezza per flavor in E2E-05
+PRF8_VMS=20

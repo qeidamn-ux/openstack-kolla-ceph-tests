@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Davide Marino
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# L3 - Masakari (MSK-01..06 senza spegnere nodi; MSK-07..13 sono negli scenari distruttivi, file 50)
+## DAVE
+
+msk_ready() {
+  if [[ $HAVE_MASAKARI == auto ]]; then
+    openstack segment list >/dev/null 2>&1 && HAVE_MASAKARI=yes || HAVE_MASAKARI=no
+  fi
+  [[ $HAVE_MASAKARI == yes ]] && return 0
+  skip "Masakari non installato o API non raggiungibile (enable_masakari)"; return 1
+}
+# Fase A (senza fencing) o Fase B (fence_ipmilan). auto legge la configurazione
+# effettiva del container masakari_hostmonitor; puo' essere forzato da acceptance.conf.
+msk_no_fencing() {
+  if [[ -n ${MASAKARI_NO_FENCING:-} && ${MASAKARI_NO_FENCING} != auto ]]; then
+    [[ ${MASAKARI_NO_FENCING} == yes ]]; return
+  fi
+  local hm n=${CONTROLS[0]:-${NODES[0]}}
+  hm=$(nx "$n" "docker exec masakari_hostmonitor grep -E '^disable_ipmi_check' /etc/masakari-monitors/masakari-monitors.conf" 2>/dev/null) || return 1
+  [[ $hm =~ [Tt]rue ]]
+}
+# segmento di failover da usare: quello esistente con tutti i nodi, altrimenti ne crea uno e lo lascia (serve agli scenari)
+MSK_SEG=""
+msk_segment() {
+  [[ -n $MSK_SEG ]] && return 0
+  MSK_SEG=$(openstack segment list -f value -c uuid -c name | awk '{print $1}' | head -n1)
+  if [[ -z $MSK_SEG ]]; then
+    MSK_SEG=$(openstack segment create os-seg auto compute -f value -c uuid) || return 1
+    MSK_SEG_CREATED=1
+    local n
+    for n in "${COMPUTES[@]}"; do openstack segment host create "$n" COMPUTE SSH False False "$MSK_SEG" >/dev/null || return 1; done
+  fi
+}
+# VM protetta da Masakari
+msk_vm() {  # msk_vm NOME NODO
+  vm_ensure "$1" --host "$2" --property HA_Enabled=True || return 1
+  openstack server set --property HA_Enabled=True "$P-$1" >/dev/null 2>&1
+  return 0
+}
+
+reg MSK-01 L3 safe
+t_MSK_01() {
+  msk_ready || return
+  local n c
+  evall masakari "docker ps --format '{{.Names}}'"
+  for n in "${CONTROLS[@]}"; do
+    LAST=${OUT_N[$n]}
+    for c in masakari_api masakari_engine masakari_hostmonitor hacluster_corosync hacluster_pacemaker; do
+      chk "[$n] $c" last_has "^$c\$"
+    done
+  done
+  for n in "${COMPUTES[@]}"; do
+    LAST=${OUT_N[$n]}
+    chk "[$n] masakari_instancemonitor" last_has '^masakari_instancemonitor$'
+    [[ " ${CONTROLS[*]} " == *" $n "* ]] || chk "[$n] hacluster_pacemaker_remote" last_has '^hacluster_pacemaker_remote$'
+  done
+}
+
+reg MSK-02 L3 mut
+t_MSK_02() {
+  msk_ready || return
+  msk_segment
+  evo segmenti segment list -f json
+  chk "esiste un segmento con metodo auto" test "$(pyj "len([s for s in d if s.get('recovery_method')=='auto'])")" -ge 1
+  evo host segment host list "$MSK_SEG" -f json
+  chk "il segmento contiene ${#COMPUTES[@]} host (i nodi compute)" test "$(pyj 'len(d)')" -eq "${#COMPUTES[@]}"
+  [[ -n ${MSK_SEG_CREATED:-} ]] && note "segmento os-seg creato dal collaudo e lasciato in esercizio (necessario ai test MSK-07..13)"
+  # validazione: la creazione di un secondo segmento con metodo non valido deve essere rifiutata
+  ev_run metodo_errato "segmento con recovery_method non valido" openstack segment create os-bad invalid compute
+  chk "metodo non valido rifiutato" last_rc
+  return 0
+}
+
+reg MSK-03 L3 mut
+t_MSK_03() {
+  msk_ready || return
+  local a=${COMPUTES[0]} b=${COMPUTES[1]} ip loss
+  fx_all || { set_status ERROR "fixture non disponibili"; return; }
+  msk_vm m3 "$a"; vm_up obs --host "$b" 2>/dev/null; vm_wait_ssh m3 240; vm_wait_ssh obs 240
+  ip=$(vm_ip m3)
+  evo disabilita compute service set --disable --disable-reason "collaudo MSK-03" "$a" nova-compute
+  obs_ping_start obs "$ip" 60; sleep 3
+  evo migra server migrate --live-migration --wait "$P-m3"
+  evo riabilita compute service set --enable "$a" nova-compute
+  chk "migrazione riuscita" last_rc0
+  chk "la VM non e' piu' su $a" test "$(vm_host m3)" != "$a"
+  chk "VM ACTIVE" test "$(vm_status m3)" == ACTIVE
+  sleep 60; loss=$(obs_ping_loss obs); metric "perdita_ping" "${loss:-?}" "%"
+  chk "perdita di pacchetti contenuta (<=10%)" num_le "${loss:-100}" 10
+}
+
+reg MSK-04 L3 mut
+t_MSK_04() {
+  msk_ready || return
+  local a=${COMPUTES[0]} v ids i errs left
+  fx_all || { set_status ERROR "fixture non disponibili"; return; }
+  msk_vm d1 "$a"; msk_vm d2 "$a"
+  evo vol volume create --size 1 -f value -c id "$P-vdrain"; v=$LAST; res_add volume "$v"
+  wait_for 60 3 bash -c "[[ \$(openstack volume show '$v' -f value -c status) == available ]]"
+  evo attach server add volume "$P-d1" "$v"; sleep 5
+  vm_wait_ssh d1 240
+  vm_exec d1 "sudo mkfs.ext3 -q /dev/vdb && sudo mkdir -p /mnt/v && sudo mount /dev/vdb /mnt/v && sudo sh -c 'nohup sh -c \"while :; do date +%s >> /mnt/v/io.log; sync; sleep 1; done\" >/dev/null 2>&1 &'" >/dev/null
+  sleep 5
+  evo disabilita compute service set --disable --disable-reason "collaudo MSK-04" "$a" nova-compute
+  ids=$(openstack server list --host "$a" --all-projects -f value -c ID)
+  errs=0
+  for i in $ids; do openstack server migrate --live-migration "$i" >/dev/null 2>&1 || errs=$((errs+1)); done
+  wait_for 600 5 bash -c "[[ -z \$(openstack server list --host '$a' --all-projects -f value -c ID -c Status | grep -E 'MIGRATING') ]]"
+  left=$(openstack server list --host "$a" --all-projects -f value -c ID | wc -l)
+  evo riabilita compute service set --enable "$a" nova-compute
+  chk "nessuna VM resta su $a" test "$left" -eq 0
+  evo errori server list --all-projects --status ERROR -f value -c Name
+  chk "nessuna VM in errore" last_not "$P-"
+  sleep 3
+  ev_run io_log "campioni scritti durante lo svuotamento" vm_exec d1 "wc -l < /mnt/v/io.log; awk 'NR>1{d=\$1-p; if(d>m)m=d} {p=\$1} END{print \"max_gap_s\",m}' /mnt/v/io.log"
+  chk "I/O sul volume continuato (gap massimo <= 15 s)" last_eval 'g=$(grep -Eo "max_gap_s [0-9]+" <<<"$LAST" | cut -d" " -f2); [ "${g:-99}" -le 15 ]'
+}
+
+reg MSK-05 L3 intr
+t_MSK_05() {
+  msk_ready || return
+  local a=${COMPUTES[0]} inst
+  fx_all || { set_status ERROR "fixture non disponibili"; return; }
+  msk_vm c5 "$a"; vm_wait_ssh c5 240
+  inst=$(openstack server show "$P-c5" -f value -c OS-EXT-SRV-ATTR:instance_name)
+  n0=$(openstack notification list -f value -c notification_uuid 2>/dev/null | wc -l)
+  evn "$a" virsh_destroy "docker exec nova_libvirt virsh destroy $inst"
+  chk "dominio terminato" last_rc0
+  if wait_for 420 5 bash -c "[[ \$(openstack server show '$P-c5' -f value -c status) == ACTIVE ]] && openstack server show '$P-c5' -f value -c power_state | grep -qi running"; then
+    chk "la VM torna ACTIVE (tempo ${WAITED}s)" true; metric "recupero_vm" "$WAITED" s
+  else
+    chk "la VM torna ACTIVE entro 420 s" false
+  fi
+  evo notifiche notification list -f json
+  chk "notifica generata dall'instancemonitor" test "$(pyj "len([x for x in d if x.get('type')=='VM'])")" -ge 1
+}
+
+reg MSK-06 L3 intr
+# nel deploy non c'e' il processmonitor: un processo morto lo riporta su la politica di restart di Docker
+msk_restarted() { [[ $(nx "$1" "docker inspect -f '{{.RestartCount}} {{.State.Running}}' nova_compute") == "$(( $2 + 1 )) true" ]]; }
+t_MSK_06() {
+  msk_ready || return
+  local a=${COMPUTES[0]} rc0
+  rc0=$(nx "$a" "docker inspect -f '{{.RestartCount}}' nova_compute")
+  evn "$a" kill_compute "docker kill nova_compute"
+  chk "container nova_compute terminato (SIGKILL)" last_rc0
+  if wait_for 240 5 msk_restarted "$a" "${rc0:-0}"; then
+    chk "nova_compute riavviato da Docker (${WAITED}s)" true; metric "riavvio_processo" "$WAITED" s
+  else
+    chk "nova_compute riavviato da Docker entro 240 s" false
+    nx "$a" "docker start nova_compute" >/dev/null 2>&1   # ripristino
+  fi
+  sleep 10
+  evo servizio compute service list --service nova-compute -f json
+  chk "nova-compute su $a risulta up" test "$(pyj "len([x for x in d if x['Host']=='$a' and x['State']=='up'])")" -eq 1
+  note "nessun processmonitor nel deploy (container hacluster + hostmonitor + instancemonitor): il riavvio del processo e' della politica di restart di Docker"
+}
+
+reg MSK-09 L5 man bm
+t_MSK_09() {
+  if msk_no_fencing; then
+    limite "Fencing non attivo (Fase A, disable_ipmi_check=true): il test di fencing non e' eseguibile e lo split-brain non e' protetto"
+    note "stato del fencing verificato da MSK-14; per la produzione serve la Fase B con fence_ipmilan sulla VLAN BMC"
+    return 0
+  fi
+  manual "Fencing. Scollegare i due link di bond0 di UN nodo mantenendolo alimentato (porte dello switch in shutdown o cavi), con VM protette da Masakari sul nodo.
+Atteso: il nodo viene spento via IPMI PRIMA dell'evacuate; nessuna VM duplicata; un solo client scrive sul volume (rbd status <pool>/<immagine> mostra un solo watcher).
+Allegare: openstack notification list, ipmitool chassis power status, rbd status prima e dopo."
+}
+
+reg MSK-14 L3 safe
+t_MSK_14() {
+  msk_ready || return
+  [[ -n ${SUITE_DIR:-} ]] || { skip "SUITE_DIR non configurato: impossibile eseguire 04_masakari.sh --verify"; return; }
+  local nofence=0
+  msk_no_fencing && nofence=1
+  local opts=(--verify)
+  (( nofence )) && opts+=(--accept-no-fencing)
+  evk verify "cd '$SUITE_DIR' && sudo bash 04_masakari.sh ${opts[*]}"
+  chk "04_masakari.sh --verify senza errori" last_rc0
+  chk "Masakari operativo" last_has 'Masakari operativo'
+  if (( nofence )); then
+    chk "fencing non attivo dichiarato dal deploy" last_has 'FENCING NON ATTIVO'
+    limite "Fase A senza fencing (disable_ipmi_check=true): split-brain non protetto; serve Fase B (fence_ipmilan)"
+  else
+    chk "fencing attivo (Fase B)" last_not 'FENCING NON ATTIVO'
+  fi
+}
+## DAVE

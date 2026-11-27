@@ -1,0 +1,179 @@
+id	titolo	come	atteso	capitolo
+HW-01	Inventario hardware	lscpu, free -g, lsblk -d su ogni nodo	1 CPU da 28 core, 512 GB di RAM, 2 SSD da 960 GB	9.1 Infrastruttura e sistema operativo (HW)
+HW-02	Dischi in Non-RAID	lsblk -d -o NAME,SIZE,ROTA,MODEL e stato in BMC	Due SSD visibili singolarmente, nessun virtual disk	9.1 Infrastruttura e sistema operativo (HW)
+HW-03	Virtualizzazione hardware	ls -l /dev/kvm; lscpu	/dev/kvm presente, VT-x attivo	9.1 Infrastruttura e sistema operativo (HW)
+HW-04	Hostname e nomi	hostname; getent hosts node02	Nome corto, risoluzione coerente su tutti i nodi	9.1 Infrastruttura e sistema operativo (HW)
+HW-05	Sincronia oraria	chronyc tracking	Sincronizzato, offset inferiore a 50 ms, soglia di allarme dei MON	9.1 Infrastruttura e sistema operativo (HW)
+HW-06	SSH a chiave	ssh -o BatchMode=yes root@node02 true da node01	Riuscito verso tutti i nodi, senza password	9.1 Infrastruttura e sistema operativo (HW)
+HW-07	Partizionamento	lsblk; df -h /var/lib/docker /var/log	Layout del capitolo 4, disco 2 senza partizioni	9.1 Infrastruttura e sistema operativo (HW)
+HW-08	Accesso a internet	Controllo di egress dello script 00	Tutte le destinazioni del capitolo 5 raggiungibili	9.1 Infrastruttura e sistema operativo (HW)
+NET-01	Bond LACP	cat /proc/net/bonding/bond0, poi bond1	Modo 802.3ad, due slave attivi, partner LACP presente	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-02	VLAN	ip -d link show vlan10, e così per 20, 30, 40, 50	ID e bond di appartenenza come nel piano VLAN	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-03	MTU delle interfacce	ip -o link show	9000 su VLAN 20, 40, 50; 1500 su VLAN 10 e 30	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-04	Jumbo end-to-end	ping -M do -s 8972 -c 3 10.0.40.12, e per 10.0.20.x e 10.0.50.x	Nessuna perdita; con -s 8973 deve fallire	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-05	MTU standard	ping -M do -s 1472 -c 3 10.0.10.12	Nessuna perdita	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-06	Banda tra nodi	iperf3 -c 10.0.40.12 -P 4, con il server sul peer	Vicino alla velocità dei link: 10 Gb/s per flusso con ottiche SFP+	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-07	Perdita di un link	ip link set <porta> down con ping continuo verso un peer	Il bond resta attivo con uno slave, perdita al massimo di pochi pacchetti; ripristino con up	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-08	Perdita di uno switch di accesso	Con l'ente di rete, disabilitare le porte verso uno switch di accesso	Tutti i bond restano attivi su un link, API e Ceph senza interruzione	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-09	Separazione del traffico Ceph	tcpdump -ni bond0 -c 20 portrange 6800-7300 durante una scrittura RBD	Nessun pacchetto Ceph su bond0	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-10	VIP e API	ping 10.0.10.100; curl -s http://10.0.10.100:5000/v3	Il VIP risponde e Keystone restituisce il documento JSON di versione	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-11	Gateway di management	ip route; ping 10.0.10.1	Default via management raggiungibile	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-12	Esposizione delle porte API	Da un host della rete tenant, curl su 5000, 9292, 8774, 9696, 8776, 8780, 8004, 9311 e 80	Tutte raggiungibili sul VIP	9.2 Rete fisica e logica (NET) [Bare metal]
+CEPH-01	Salute del cluster	ceph -s	HEALTH_OK, 3 MON in quorum, 2 MGR, 3 OSD up e in	9.3 Cluster Ceph (CEPH)
+CEPH-02	Topologia	ceph osd tree	Tre host con un OSD ciascuno	9.3 Cluster Ceph (CEPH)
+CEPH-03	Demoni e avvio	ceph orch ps; systemctl is-enabled ceph.target	Tutti in esecuzione, target abilitato su ogni nodo	9.3 Cluster Ceph (CEPH)
+CEPH-04	Pool	ceph osd pool ls detail	images, volumes, vms (e backups se attivo) con size 3, min_size 2, applicazione rbd	9.3 Cluster Ceph (CEPH)
+CEPH-05	Reti Ceph	ceph config dump	public_network 10.0.40.0/24, rete cluster 10.0.50.0/24	9.3 Cluster Ceph (CEPH)
+CEPH-06	Utenti	ceph auth ls	client.glance, client.cinder, client.nova con profile rbd sul proprio pool	9.3 Cluster Ceph (CEPH)
+CEPH-07	Scrittura e lettura RBD	rbd -p vms create t1 --size 1G; rbd -p vms ls; rbd -p vms rm t1	Creazione, elenco e cancellazione riescono	9.3 Cluster Ceph (CEPH)
+CEPH-08	Baseline prestazioni	Pool temporaneo bench, rados bench -p bench 30 write --no-cleanup, poi seq, poi rimozione del pool	Banda e latenza registrate come riferimento [Bare metal]	9.3 Cluster Ceph (CEPH)
+CEPH-09	Capacità	ceph df; ceph osd df	Utile circa 0,96 TB, nessun allarme nearfull	9.3 Cluster Ceph (CEPH)
+CEPH-10	Perdita di un OSD	ceph orch daemon stop osd.1, poi start	HEALTH_WARN con PG degradati ma attivi, I/O continuo, rientro in HEALTH_OK	9.3 Cluster Ceph (CEPH)
+CEPH-11	Perdita di un nodo	Spegnere un nodo da BMC, poi riaccenderlo	MON 2 su 3, I/O continuo, recovery completa al ritorno	9.3 Cluster Ceph (CEPH)
+CEPH-12	Riavvio di Docker	systemctl restart docker su un nodo	I demoni Ceph si riavviano automaticamente, senza intervento manuale	9.3 Cluster Ceph (CEPH)
+CEPH-13	OSD cifrati (dm-crypt/LUKS)	ceph orch ls osd --export; lsblk -ln -o NAME,TYPE su ogni nodo; ceph config-key ls	Spec con encrypted: true, un mapping crypt per ogni OSD, chiavi LUKS nel config-key store dei MON	9.3 Cluster Ceph (CEPH)
+HA-01	Dimensione del cluster Galera	"docker exec mariadb mysql -uroot -p""$DBPASS"" -e ""SHOW STATUS LIKE 'wsrep_cluster_size'"""	Valore 3	9.4 Control plane in alta disponibilità (HA)
+HA-02	Galera sincronizzato	Stessa query su wsrep_local_state_comment e wsrep_ready	Synced e ON su ogni nodo	9.4 Control plane in alta disponibilità (HA)
+HA-03	Cluster RabbitMQ	docker exec rabbitmq rabbitmqctl cluster_status	Tre nodi in esecuzione, nessuna partizione	9.4 Control plane in alta disponibilità (HA)
+HA-04	Container sani	docker ps --filter health=unhealthy; docker ps -a --filter status=exited su ogni nodo	Nessun container in errore	9.4 Control plane in alta disponibilità (HA)
+HA-05	VIP su un solo nodo	ip addr show vlan10 su ogni nodo	10.0.10.100 presente su un solo nodo	9.4 Control plane in alta disponibilità (HA)
+HA-06	Failover del VIP	docker stop keepalived sul nodo che lo ha, con ping continuo e openstack token issue	Il VIP passa a un altro nodo in pochi secondi, le API non si fermano; tempo misurato	9.4 Control plane in alta disponibilità (HA)
+HA-07	API con un backend fermo	Un nodo spento, curl in ciclo su tutte le porte API del VIP	Tutte rispondono	9.4 Control plane in alta disponibilità (HA)
+HA-08	Perdita di un nodo	Spegnere un nodo da BMC; openstack compute service list, volume service list, network agent list	Servizi del nodo down, gli altri up; si creano ancora risorse; al riavvio il nodo rientra automaticamente nel cluster	9.4 Control plane in alta disponibilità (HA)
+HA-09	Perdita del quorum	Spegnere due nodi	API e database non disponibili, comportamento atteso; il servizio riprende riaccendendo i nodi [Bare metal]	9.4 Control plane in alta disponibilità (HA)
+HA-10	Spegnimento totale e riavvio a freddo	Spegnere i tre nodi e riaccenderli	Ceph si riavvia automaticamente; se Galera non riparte si usa kolla-ansible mariadb_recovery; RabbitMQ 3/3; API tutte in risposta; tempi registrati	9.4 Control plane in alta disponibilità (HA)
+HA-11	Cinder active-active	openstack volume service list	cinder-volume con backend RBD attivo su tutti e tre i nodi	9.4 Control plane in alta disponibilità (HA)
+IAM-01	Catalogo	openstack catalog list; openstack endpoint list	Gli endpoint di tutti i servizi puntano al VIP 10.0.10.100	9.5.1 Identità, Keystone (IAM)
+IAM-02	Token	openstack token issue	Token emesso	9.5.1 Identità, Keystone (IAM)
+IAM-03	Progetti, utenti e ruoli	openstack project list; openstack role assignment list --names	admin, service, demo con i ruoli previsti	9.5.1 Identità, Keystone (IAM)
+IAM-04	Isolamento tra progetti	Con l'utente demo: openstack server list --all-projects	Rifiutato (403)	9.5.1 Identità, Keystone (IAM)
+IAM-05	Quote	openstack quota set --instances 2 demo, poi creare la terza VM	La terza VM viene rifiutata per quota	9.5.1 Identità, Keystone (IAM)
+IAM-06	Nuovo utente con ruolo member	openstack user create, role add, login	Vede e modifica solo il proprio progetto	9.5.1 Identità, Keystone (IAM)
+IMG-01	Caricamento	openstack image create --disk-format qcow2 --container-format bare --file cirros.img --public cirros	Stato active	9.5.2 Immagini, Glance (IMG)
+IMG-02	Immagine su Ceph	rbd -p images ls	L'ID dell'immagine compare nel pool	9.5.2 Immagini, Glance (IMG)
+IMG-03	Integrità	openstack image save --file /tmp/c.img cirros, poi sha256sum	Hash uguale a quello del file originale	9.5.2 Immagini, Glance (IMG)
+IMG-04	Visibilità	Immagine privata di un progetto, letta da un altro	Non visibile	9.5.2 Immagini, Glance (IMG)
+IMG-05	Immagine grande	Caricare un'immagine cloud da 2–3 GB da file locale	Stato active, tempo registrato	9.5.2 Immagini, Glance (IMG)
+CMP-01	Servizi	openstack compute service list	nova-compute su 3 nodi, scheduler e conductor in up	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-02	Hypervisor	openstack hypervisor list --long	3 hypervisor KVM con vCPU e RAM coerenti con l'hardware	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-03	Inventario Placement	openstack resource provider list; openstack resource provider inventory list <uuid>	3 provider; RAM disponibile pari alla RAM meno la riserva, rapporti di allocazione come configurati	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-04	Flavor	openstack flavor list	m1.tiny, m1.small, m1.medium, m1.large presenti	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-05	Avvio di una VM	openstack server create --image cirros --flavor m1.tiny --network <rete> t1	ACTIVE in poche decine di secondi, la console arriva al login	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-06	Disco effimero su Ceph	rbd -p vms ls	Il disco della VM compare nel pool vms	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-07	Keypair e userdata	VM con --key-name e --user-data; openstack console log show t1	Userdata eseguito, chiave installata	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-08	Console	openstack console url show t1	URL noVNC apribile	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-09	Ciclo di vita	server stop, start, reboot, resize, rebuild	Stati corretti e nessun errore	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-10	Live migration	openstack server migrate --live-migration t1 con ping continuo	La VM resta ACTIVE su un altro host, interruzione minima	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-11	Anti-affinity	openstack server group create --policy anti-affinity g1, poi tre VM con --hint group=<id>	Tre host diversi; la quarta VM fallisce	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-12	Riserve rispettate	Creare VM fino a esaurire le risorse	NoValidHost solo a risorse finite; su ogni nodo resta almeno la RAM riservata	9.5.3 Calcolo, Nova e Placement (CMP)
+CMP-13	Evacuazione	Nodo spento, openstack server evacuate <vm>	La VM riparte su un altro nodo con il disco da Ceph; senza Masakari il comando è manuale	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-01	GPU visibili [Bare metal]	lspci -nn | grep -i nvidia e nvidia-smi sul nodo GPU	Due RTX PRO 6000 Blackwell Server Edition da 96 GB, driver caricato, limite di potenza come configurato (450 o 600 W)	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-02	IOMMU [Bare metal]	dmesg | grep -i -e AMD-Vi -e IOMMU e controllo dei gruppi IOMMU	IOMMU attivo e ogni GPU in un gruppo IOMMU separato	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-03	Binding vfio-pci (passthrough) [Bare metal]	lspci -k -s <bdf> sulle due GPU	Driver in uso vfio-pci, nessun driver nvidia sull'host per le GPU assegnate	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-04	Whitelist e alias PCI	Controllare pci in nova.conf e openstack flavor show gpu.pt con pci_passthrough:alias	Flavor con la proprietà, il nodo GPU in un host aggregate dedicato, scheduler che vede 2 dispositivi	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-05	VM con GPU [Bare metal]	Creare una VM dal flavor GPU, installare il driver NVIDIA e lanciare nvidia-smi nella VM	La GPU è visibile nella VM con la memoria da 96 GB	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-06	Esaurimento delle GPU	Creare tre VM con il flavor GPU, poi cancellarne una e ripetere	La terza VM fallisce con NoValidHost; dopo la cancellazione la GPU torna disponibile	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-07	Live migration con GPU	openstack server migrate --live-migration <vm-gpu>	Rifiuto con errore chiaro e VM ancora ACTIVE: limite del passthrough, da riportare nel verbale	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-08	Evacuate con GPU [Bare metal]	Spegnere il nodo GPU con IPMI, con e senza un secondo host con GPU libera	Senza un altro host con GPU la VM resta in errore, limite noto e non FAIL; con un host libero riparte	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-09	vGPU o MIG [DA CONFERMARE]	Con driver e licenza NVIDIA vGPU, creare VM con un profilo vGPU e controllare nvidia-smi vgpu sull'host	Da provare in laboratorio: il supporto di Nova per le GPU Blackwell in questa modalità non è confermato	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-10	Carico prolungato [Bare metal]	Carico CUDA su entrambe le GPU per almeno un'ora, controllando nvidia-smi -q -d PERFORMANCE e le temperature da BMC	Nessun throttling per potenza o temperatura, ventole e PSU nei limiti	9.5.3 Calcolo, Nova e Placement (CMP)
+GPU-11	Rilascio della GPU	Cancellare la VM con GPU e riassegnarla a una nuova VM senza riavviare l'host	La GPU torna nel pool e la nuova VM la vede funzionante	9.5.3 Calcolo, Nova e Placement (CMP)
+OVN-01	Agent	openstack network agent list	OVN Controller agent attivo su 3 nodi	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-02	Chassis	docker exec ovn_sb_db ovn-sbctl show	Tre chassis con nome corto node01, node02, node03	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-03	Rete e subnet tenant	openstack network create t-net; openstack subnet create --network t-net --subnet-range 192.168.50.0/24 t-sub	Create, MTU 1500	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-04	Router	openstack router create r1; openstack router add subnet r1 t-sub	Router attivo	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-05	DHCP e metadata	Avviare una VM su t-net	Indirizzo assegnato da DHCP, metadata letto	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-06	Traffico East-West	Due VM su nodi diversi della stessa rete, ping reciproco (smoke test OS_EASTWEST_OK)	Risposta senza perdite, overlay Geneve funzionante	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-07	MTU dentro le VM	Nella VM ping -M do -s 1472 <altra VM>	Riesce; con -s 1473 fallisce	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-08	Security group	Togliere e rimettere la regola ICMP del gruppo default	Ping bloccato, poi di nuovo consentito	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-09	Port security	Modificare manualmente IP o MAC dentro la VM	Il traffico spoofato viene scartato	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-10	Rete provider	Creare provider-ext flat su physnet1 con la subnet tenant; avviare una VM	Indirizzo dal pool, configurazione provider valida	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-11	Floating IP	openstack floating ip create provider-ext e associazione a una VM	Raggiungibile dalla rete tenant, solo se uplink e gateway della rete tenant sono pronti [DA CONFERMARE]	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-12	Persistenza	kolla-ansible reconfigure senza modifiche, poi OVN-02 e OVN-06	Chassis ancora con nome corto, VM raggiungibili	9.5.4 Rete tenant, Neutron con OVN (OVN)
+BLK-01	Servizi	openstack volume service list	cinder-volume su RBD e scheduler in up	9.5.5 Storage a blocchi, Cinder (BLK)
+BLK-02	Creazione volume	openstack volume create --size 1 v1	available	9.5.5 Storage a blocchi, Cinder (BLK)
+BLK-03	Volume su Ceph	rbd -p volumes ls -l	Il volume compare nel pool	9.5.5 Storage a blocchi, Cinder (BLK)
+BLK-04	Collegamento a una VM	openstack server add volume t1 v1, poi scrittura e rilettura di un file	in-use, il dato resta	9.5.5 Storage a blocchi, Cinder (BLK)
+BLK-05	Estensione	openstack volume set --size 2 v1	Nuova dimensione visibile	9.5.5 Storage a blocchi, Cinder (BLK)
+BLK-06	Snapshot e clone	openstack volume snapshot create --volume v1 s1; openstack volume create --snapshot s1 v2	Volume derivato available	9.5.5 Storage a blocchi, Cinder (BLK)
+BLK-07	Boot da volume	openstack volume create --image cirros --size 1 bootvol, poi server create --volume bootvol	VM ACTIVE	9.5.5 Storage a blocchi, Cinder (BLK)
+BLK-08	Live migration con volume	server migrate --live-migration su una VM con volume	Riesce, il volume resta collegato	9.5.5 Storage a blocchi, Cinder (BLK)
+BLK-09	Backup e ripristino	openstack volume backup create v1, poi ripristino, solo con enable_cinder_backup attivo	Backup available, dati ripristinati	9.5.5 Storage a blocchi, Cinder (BLK)
+BLK-10	Cancellazione	openstack volume delete	L'immagine non è più presente in rbd -p volumes ls	9.5.5 Storage a blocchi, Cinder (BLK)
+ORC-01	Servizi	openstack orchestration service list	Engine in up su 3 nodi	9.5.6 Orchestrazione, Heat (ORC)
+ORC-02	Stack completo	Template HOT con rete, subnet, VM e volume: openstack stack create -t stack.yaml s1	CREATE_COMPLETE	9.5.6 Orchestrazione, Heat (ORC)
+ORC-03	Aggiornamento e cancellazione	openstack stack update, poi stack delete	UPDATE_COMPLETE, tutte le risorse rimosse	9.5.6 Orchestrazione, Heat (ORC)
+ORC-04	Errore con pulizia	Template con una risorsa non valida	Stack in errore, nessuna risorsa orfana	9.5.6 Orchestrazione, Heat (ORC)
+SEC-01	Servizio	openstack secret list	Risponde senza errori	9.5.7 Secrets, Barbican (SEC)
+SEC-02	Memorizzazione di un segreto	openstack secret store --name s1 --payload abc, poi openstack secret get <href> --payload	Payload restituito identico	9.5.7 Secrets, Barbican (SEC)
+SEC-03	Generazione di una chiave	openstack secret order create key --name k1 --algorithm aes --bit-length 256 --mode cbc	Ordine ACTIVE	9.5.7 Secrets, Barbican (SEC)
+SEC-04	Controllo accessi	Leggere il segreto con un utente di un altro progetto	Accesso negato	9.5.7 Secrets, Barbican (SEC)
+SEC-05	Cifratura dei volumi, opzionale	Volume type cifrato con chiave in Barbican	Volume creato e collegabile; non attiva di default	9.5.7 Secrets, Barbican (SEC)
+UI-01	Accesso	curl -sI http://10.0.10.100/ e login dal browser come admin	Risposta 200 o 302, login riuscito	9.5.8 Dashboard, Horizon (UI)
+UI-02	Operazioni da interfaccia	Creare rete, VM e volume e vedere i pannelli di Heat e Barbican	Operazioni completate senza errori	9.5.8 Dashboard, Horizon (UI)
+UI-03	Console Skyline	curl -sI http://VIP:9999/ e login via API con le credenziali admin	Risposta 200/301/302 e login accettato; il test si salta se Skyline non è abilitato	9.5.8 Dashboard, Horizon (UI)
+LBA-01	Provider Octavia configurato	openstack loadbalancer provider list -f value -c name; LB_PROVIDER (default ovn)	provider configurato presente (ovn o amphora)	9.5.9 Load balancing, Octavia (LBA)
+LBA-02	Creazione di un load balancer	openstack loadbalancer create --provider $LB_PROVIDER --vip-network-id --vip-subnet-id (OVN: router collegato alla subnet)	provisioning_status ACTIVE	9.5.9 Load balancing, Octavia (LBA)
+LBA-03	Listener, pool e membri (OVN o amphora)	OVN: TCP + SOURCE_IP_PORT + health TCP + rotta VIP via gateway; amphora: HTTP + ROUND_ROBIN; richieste con porte sorgenti diverse	richieste distribuite sui due membri (SOURCE_IP_PORT e un hash, non round-robin)	9.5.9 Load balancing, Octavia (LBA)
+LBA-04	Failover dell'amphora	openstack loadbalancer failover lb1	amphora: torna ACTIVE dopo il failover; OVN: SKIP (LB distribuito, nessuna amphora)	9.5.9 Load balancing, Octavia (LBA)
+LBA-05	FIP sulla porta VIP (OVN)	floating IP della rete esterna associata a vip_port_id; HTTP dal client esterno se EXT_CLIENT_HOST	FIP associata alla porta del VIP e HTTP raggiungibile	9.5.9 Load balancing, Octavia (LBA)
+MSK-01	Servizi	docker ps su ogni nodo (masakari_api, masakari_engine, masakari_hostmonitor, hacluster_*, masakari_instancemonitor)	API, engine, hostmonitor e cluster Pacemaker sui nodi di controllo; instancemonitor sui nodi compute	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-02	Segmento di failover	openstack segment create seg1 auto compute, poi openstack segment host create per i tre nodi	Segmento con 3 host e metodo auto	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-03	Live migration programmata	openstack compute service set --disable node01 nova-compute, poi openstack server migrate --live-migration <vm> con ping continuo verso la VM	VM su un altro nodo, perdita di pochi pacchetti al massimo	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-04	Svuotamento di un nodo	Live migration di tutte le VM di node01, con un volume RBD collegato	Nodo vuoto, nessuna VM in errore, I/O sul volume che continua	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-05	Crash di una VM	virsh destroy sul dominio dal container nova_libvirt	instancemonitor genera la notifica e la VM torna ACTIVE	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-06	Crash di un processo	docker kill nova_compute sul nodo	Il container viene riavviato dalla politica di restart di Docker (nel deploy non c'è il processmonitor) e nova-compute torna up	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-07	Guasto del nodo [Bare metal]	Spegnere node02 con ipmitool -I lanplus -H <BMC> power off	Notifica di host failure, compute in force-down, VM evacuate sugli altri due nodi con il disco da Ceph	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-08	Tempo di recupero [Bare metal]	Misurare dal power off al ritorno ACTIVE e al ping	Tempi registrati nel verbale, senza soglia	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-09	Fencing [Bare metal]	Con l'ente di rete, disabilitare le porte verso uno switch di accesso	Fase B: nodo spento via IPMI prima dell'evacuate; in Fase A si registra LIMITE (MSK-14), non FAIL	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-10	Dati dopo l'evacuate	Scrivere un file con checksum nella VM prima del guasto	Checksum identico dopo il riavvio	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-11	Capacità	Evacuate di un nodo con RAM impegnata sotto i due terzi	Tutte le VM ripartono; oltre la soglia alcune restano in errore, limite documentato	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-12	Rientro del nodo [Bare metal]	Riaccendere il nodo e openstack compute service set --enable	Compute up, nessuna VM doppia, Ceph di nuovo in HEALTH_OK	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-13	Due nodi persi [Bare metal]	Spegnere due nodi	Masakari non agisce perché il quorum è perso: limite noto, non un FAIL	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+MSK-14	Verifica Masakari e stato fencing	sudo bash 04_masakari.sh --verify [--accept-no-fencing] da SUITE_DIR; controllo disable_ipmi_check	Masakari operativo; Fase A senza fencing registrata come LIMITE, Fase B con fencing attivo	9.5.10 Recupero automatico delle VM, Masakari (MSK)
+E2E-01	Smoke test automatico	bash 03b_functional_tests_3NODE.sh (pacchetto TEST), dall'host di deploy	OS_EASTWEST_OK: due VM sulla stessa rete Geneve comunicano via ping, con DHCP, metadata, security group e un volume Ceph collegato; senza internet	9.6 Scenari end-to-end (E2E)
+E2E-02	Scenario di un tenant	Progetto nuovo e utente member; rete, subnet, router, security group, keypair; VM da immagine; volume collegato; snapshot; cancellazione	Tutto riesce senza intervento dell'amministratore dopo la creazione del progetto	9.6 Scenari end-to-end (E2E)
+E2E-03	Stesso scenario con Heat	Un template HOT che replica E2E-02	CREATE_COMPLETE e cancellazione pulita	9.6 Scenari end-to-end (E2E)
+E2E-04	Capacità di riferimento	15 VM m1.medium (2 vCPU, 4 GB, disco 40 GB) con thin provisioning	Tutte ACTIVE; ceph df sotto la soglia nearfull	9.6 Scenari end-to-end (E2E)
+E2E-05	Limiti per flavor	Per ogni flavor, VM create fino al rifiuto	Il numero massimo corrisponde al calcolo sul disco; oltre il limite la richiesta viene rifiutata con errore esplicito e le VM esistenti non subiscono impatti	9.6 Scenari end-to-end (E2E)
+RES-01	Carico di fondo	6 VM con fio su volumi RBD e ping continuo verso ognuna	Baseline attiva per i test successivi	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-02	Spegnimento brusco di un nodo	chassis power off su un nodo	API e I/O Ceph continui, PG degradati ma attivi; le VM di quel nodo cadono; al ripristino rientra automaticamente; tempi registrati	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-03	Riavvio ordinato	reboot su un nodo	Servizi e Ceph tornano senza intervento, HEALTH_OK	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-04	Riavvio a rotazione	Un nodo alla volta, aspettando HEALTH_OK tra uno e l'altro	Nessuna interruzione delle API	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-05	Guasto di un SSD dati	ceph orch daemon stop osd.N e disco rimosso	Ceph degradato senza auto-riparazione; dopo la sostituzione e la ricreazione dell'OSD la recovery si completa	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-06	Guasto del disco di sistema	Reinstallare un nodo e farlo rientrare	Il cluster mantiene operatività con due nodi; la procedura di ricostruzione e i tempi sono documentati	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-07	Guasto di un alimentatore	Scollegare un PSU	Nodo acceso, allarme in BMC	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-08	Perdita di uno switch di accesso con carico	NET-08 durante RES-01	Nessuna interruzione percepita dalle VM	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-09	Perdita del nodo con il VIP	Spegnere il nodo che ha 10.0.10.100	VIP su un altro nodo, API in risposta	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-10	Ripartenza dopo spegnimento totale	HA-10 con VM in esecuzione, poi openstack server start	VM di nuovo ACTIVE, dati integri	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-11	Riempimento dello storage	Riempire i volumi fino ai segnali di allarme di Ceph	Allarmi nearfull e full al momento atteso, nessuna perdita di dati	9.7 Resilienza e guasti (RES) [Bare metal]
+RES-12	Rete Ceph interrotta su un nodo	ip link set vlan40 down su un nodo	Il nodo viene isolato, I/O continuo sugli altri due; ripristino con up	9.7 Resilienza e guasti (RES) [Bare metal]
+PRF-01	Latenza tra nodi	ping -c 100 -i 0.2 10.0.40.12	Nessuna perdita, latenza registrata	9.8 Prestazioni (PRF) [Bare metal]
+PRF-02	Prestazioni RBD dal nodo	rbd bench --io-type write --io-size 4K --io-threads 16 --io-total 1G volumes/<immagine>	IOPS e latenza registrati	9.8 Prestazioni (PRF) [Bare metal]
+PRF-03	I/O casuale in VM	fio --name=rw4k --filename=/dev/vdb --rw=randrw --bs=4k --iodepth=32 --direct=1 --runtime=60 --time_based su un volume	IOPS e latenza registrati, con SSD SATA e un OSD per nodo	9.8 Prestazioni (PRF) [Bare metal]
+PRF-04	I/O sequenziale in VM	fio --name=seq --filename=/dev/vdb --rw=read --bs=1M --iodepth=16 --direct=1 --runtime=60 --time_based	Banda registrata	9.8 Prestazioni (PRF) [Bare metal]
+PRF-05	Rete tra VM su host diversi	iperf3 tra due VM	Banda dell'overlay registrata, con overhead Geneve	9.8 Prestazioni (PRF) [Bare metal]
+PRF-06	Rete tra VM sullo stesso host	iperf3 tra due VM	Banda registrata, più alta del caso precedente	9.8 Prestazioni (PRF) [Bare metal]
+PRF-07	Tempo di avvio	openstack server create --wait per 10 VM in serie	Tempo medio e massimo registrati	9.8 Prestazioni (PRF) [Bare metal]
+PRF-08	Creazioni in parallelo	20 VM m1.tiny insieme	Tutte ACTIVE, zero errori, tempi registrati	9.8 Prestazioni (PRF) [Bare metal]
+PRF-09	Compute contro storage	fio in corso mentre si avviano 10 VM	Degrado di latenza misurato; nessun OOM kill (dmesg) grazie alle riserve	9.8 Prestazioni (PRF) [Bare metal]
+PRF-10	Carico sul control plane	openstack token issue in 100 cicli paralleli	Nessun errore, tempi registrati e CPU di Galera e RabbitMQ osservata	9.8 Prestazioni (PRF) [Bare metal]
+SCR-01	Porte in ascolto	ss -tlnp su ogni nodo; scansione nmap dalla rete tenant	Solo le porte previste del capitolo 3	9.9 Sicurezza e conformità (SCR)
+SCR-02	TLS sulle API	curl -kI https://10.0.10.100:5000	Oggi non attivo: debito tecnico noto, da ripetere dopo l'attivazione	9.9 Sicurezza e conformità (SCR)
+SCR-03	Secrets	stat -c '%a %U' /etc/kolla/passwords.yml	Permessi 600, proprietario root	9.9 Sicurezza e conformità (SCR)
+SCR-04	Accesso SSH	sshd -T sui nodi	Root solo a chiave; la scelta su passwordauthentication è registrata	9.9 Sicurezza e conformità (SCR)
+SCR-05	Ruoli	Con un utente member: openstack user create x	Rifiutato (403)	9.9 Sicurezza e conformità (SCR)
+SCR-06	Segmentazione tra tenant	VM di due progetti su reti diverse	Nessuna comunicazione tra loro	9.9 Sicurezza e conformità (SCR)
+SCR-07	Cifratura a riposo (OSD)	ceph orch ls osd --export (encrypted: true); dettaglio per OSD in CEPH-13	Spec degli OSD con encrypted: true; se il deploy è con OSD_ENCRYPT=no si registra la decisione come limite	9.9 Sicurezza e conformità (SCR)
+SCR-08	Aggiornamenti e baseline	apt list --upgradable; baseline di hardening concordata	Allineamento alla baseline concordata	9.9 Sicurezza e conformità (SCR)
+SCR-09	Audit	Tentativo di login Keystone con password errata, poi lettura dei log nel volume kolla_logs	L'evento compare nei log	9.9 Sicurezza e conformità (SCR)
+SCR-10	Provenienza delle immagini	docker ps --format '{{.Image}}' su ogni nodo	Solo immagini quay.io/openstack.kolla con tag 2025.1 e le immagini Ceph previste	9.9 Sicurezza e conformità (SCR)
+OPS-01	Rieseguibilità	kolla-ansible reconfigure -i /etc/kolla/multinode --configdir /etc/kolla senza modifiche	failed=0 e nessun cambiamento funzionale (poi OVN-12)	9.10 Operatività (OPS)
+OPS-02	Backup del database	kolla-ansible mariadb_backup -i /etc/kolla/multinode --configdir /etc/kolla	Backup creato e leggibile	9.10 Operatività (OPS)
+OPS-03	Ripristino del database	Ripristino del backup su un ambiente di prova	Servizi di nuovo coerenti con i dati ripristinati	9.10 Operatività (OPS)
+OPS-04	Backup della configurazione	Copia di /etc/kolla, passwords.yml e dei keyring Ceph	Archivio custodito fuori dai nodi	9.10 Operatività (OPS)
+OPS-05	Verifica rapida dello stato	00 --verify-only, poi CEPH-01 e HA-01	Una sequenza di comandi restituisce lo stato complessivo	9.10 Operatività (OPS)
+OPS-06	Log e spazio	df -h /var/log /var/lib/docker	Spazio libero e nessun volume vicino al riempimento	9.10 Operatività (OPS)
+OPS-07	Aggiunta di nodi	In lab, prova del passaggio da 3 a 6 nodi con lib_topology.sh	Nodi nuovi in Ceph e OpenStack, HEALTH_OK; il percorso non è ancora validato	9.10 Operatività (OPS)
+OPS-08	Reset e redeploy	Procedura di pulizia sull'hardware, dopo il porting nella suite	Nodi ripuliti e reinstallabili	9.10 Operatività (OPS)
+OPS-09	Tempi di installazione	Cronometrare le fasi 00–03 sull'hardware	Tempi registrati nel verbale	9.10 Operatività (OPS)

@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Davide Marino
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# L1 - Infrastruttura e sistema operativo (HW), rete fisica e logica (NET)
+
+reg HW-01 L1 safe
+t_HW_01() {
+  local n out s c r d
+  for n in "${NODES[@]}"; do
+    evn "$n" inventario 'lscpu; echo "--- free"; free -g; echo "--- lsblk"; lsblk -d -b -n -o NAME,SIZE,TYPE,ROTA,MODEL'
+    out=$LAST
+    s=$(awk -F: '/^Socket\(s\)/{gsub(/ /,"",$2);print $2}' <<<"$out")
+    c=$(awk -F: '/^Core\(s\) per socket/{gsub(/ /,"",$2);print $2}' <<<"$out")
+    r=$(awk '/^Mem:/{print $2}' <<<"$out")
+    d=$(awk -v e="$EXP_DISK_GB" '$3=="disk"{g=$2/1e9; if(g>e*0.85 && g<e*1.15) n++} END{print n+0}' <<<"$out")
+    chk_hw "$n: socket = $EXP_SOCKETS (rilevati $s)" num_eq "${s:-0}" "$EXP_SOCKETS"
+    chk_hw "$n: core per socket = $EXP_CORES_PER_SOCKET (rilevati $c)" num_eq "${c:-0}" "$EXP_CORES_PER_SOCKET"
+    chk_hw "$n: RAM >= 90% di $EXP_RAM_GB GB (rilevati $r GB)" num_ge "${r:-0}" "$(awk -v e="$EXP_RAM_GB" 'BEGIN{print e*0.9}')"
+    chk_hw "$n: almeno $EXP_DISKS dischi da ~$EXP_DISK_GB GB (rilevati $d)" num_ge "${d:-0}" "$EXP_DISKS"
+  done
+}
+
+reg HW-02 L1 safe
+t_HW_02() {
+  local n
+  for n in "${NODES[@]}"; do
+    evn "$n" lsblk 'lsblk -d -o NAME,SIZE,ROTA,MODEL,TYPE'
+    chk "$n: nessun virtual disk RAID nei modelli" last_not 'RAID|VIRTUAL|Virtual Disk|LOGICAL VOLUME'
+    chk_hw "$n: almeno $EXP_DISKS dischi visibili singolarmente" num_ge "$(grep -c ' disk' <<<"$LAST")" "$EXP_DISKS"
+  done
+  if have_ipmi; then
+    for n in "${NODES[@]}"; do
+      ev "redfish_sistemi_$n" redfish "$n" /redfish/v1/Systems
+      info "$n: elenco dei sistemi Redfish salvato in evidenza (verificare dal BMC l'assenza di volumi RAID)"
+    done
+  else
+    info "stato in BMC non interrogato (credenziali IPMI/Redfish non configurate): verificare a mano la modalita' Non-RAID"
+  fi
+}
+
+reg HW-03 L1 safe
+t_HW_03() {
+  local n
+  for n in "${NODES[@]}"; do
+    evn "$n" kvm 'ls -l /dev/kvm; lscpu | grep -Ei "virtualization|model name"; grep -cE "vmx|svm" /proc/cpuinfo'
+    chk_hw "$n: /dev/kvm presente" last_has '/dev/kvm'
+    chk_hw "$n: estensioni di virtualizzazione attive (vmx/svm)" last_has 'Virtualization:.*(VT-x|AMD-V)'
+  done
+}
+
+reg HW-04 L1 safe
+t_HW_04() {
+  local n m ref="" cur
+  for n in "${NODES[@]}"; do
+    evn "$n" hostname 'hostname; hostname -s; getent hosts '"${NODES[*]}"
+    chk "$n: hostname breve (senza dominio)" last_eval '[[ "$(head -n1 <<<"$LAST")" == "'"$n"'" ]]'
+    cur=$(tail -n +3 <<<"$LAST" | sort)   # dalla 3a riga: salta hostname e hostname -s
+    [[ -z $ref ]] && ref=$cur
+    chk "$n: risoluzione dei nomi identica agli altri nodi" test "$cur" == "$ref"
+    for m in "${NODES[@]}"; do chk "$n: risolve $m" last_has "$m"; done
+  done
+}
+
+reg HW-05 L1 safe
+t_HW_05() {
+  local n off leap
+  for n in "${NODES[@]}"; do
+    evn "$n" chrony 'chronyc tracking'
+    leap=$(awk -F: '/^Leap status/{gsub(/ /,"",$2);print $2}' <<<"$LAST")
+    off=$(awk '/^System time/{print $4*1000}' <<<"$LAST")
+    chk "$n: orologio sincronizzato (leap status: ${leap:-?})" test "${leap:-}" == Normal
+    chk "$n: offset < ${CHRONY_MAX_OFFSET_MS} ms (rilevato ${off:-?} ms)" num_le "${off:-9999}" "$CHRONY_MAX_OFFSET_MS"
+  done
+}
+
+reg HW-06 L1 safe
+t_HW_06() {
+  local n m
+  for m in "${NODES[@]}"; do
+    ev "da_runner_a_$m" ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$SSH_USER@$m" true
+    chk "SSH a chiave dal runner verso $m" last_rc0
+  done
+  for m in "${NODES[@]}"; do
+    evn "$KOLLA_HOST" "da_${KOLLA_HOST}_a_$m" "ssh -i $KOLLA_SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@$m true"
+    chk "SSH a chiave da $KOLLA_HOST verso $m, senza password" last_rc0
+  done
+}
+
+reg HW-07 L1 safe
+t_HW_07() {
+  local n d np
+  for n in "${NODES[@]}"; do
+    evn "$n" layout 'lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS; echo "--- df"; df -h /var/lib/docker /var/log; echo "--- findmnt"; findmnt -n -o TARGET,SOURCE /var/lib/docker /var/log /'
+    chk_hw "$n: /var/lib/docker su volume dedicato" last_eval 'awk "/--- findmnt/{f=1;next}f" <<<"$LAST" | grep -q "^/var/lib/docker"'
+    chk_hw "$n: /var/log su volume dedicato" last_has '/var/log'
+    evn "$n" dischi_senza_partizioni 'for d in $(lsblk -dn -b -o NAME,SIZE,TYPE | awk -v e='"$EXP_DISK_GB"' '"'"'$3=="disk" && $2/1e9>e*0.85 && $2/1e9<e*1.15{print $1}'"'"'); do echo "$d $(lsblk -n -o TYPE /dev/$d | grep -c part)"; done'
+    chk_hw "$n: almeno un disco dati senza partizioni (disco 2)" last_eval 'awk "\$2==0{f=1} END{exit !f}" <<<"$LAST"'
+  done
+}
+
+reg HW-08 L1 safe
+t_HW_08() {
+  local n u c
+  if [[ -n ${SUITE_EGRESS_CMD:-} ]]; then
+    evk egress_suite "$SUITE_EGRESS_CMD"
+    chk "controllo di egress della suite riuscito" last_rc0
+    return
+  fi
+  for n in "${NODES[@]}"; do
+    ## DAVE - egress: mostra se la prova passa dal proxy
+    evn "$n" egress 'for u in '"$EGRESS_URLS"'; do c=$(curl -s -o /dev/null -m 10 -w "%{http_code}" -I "$u") ; echo "$u -> HTTP ${c:-000}"; done; echo "--- proxy: ${https_proxy:-${http_proxy:-nessuno (uscita diretta)}}"; echo "--- ntp/dns"; getent hosts quay.io | head -n1; chronyc sources 2>/dev/null | head -n6'
+    ## DAVE
+    chk "$n: tutte le destinazioni raggiungibili" last_not 'HTTP 000'
+  done
+}
+
+# ------------------------------------------------------------------ NET
+
+reg NET-01 L1 safe bm
+t_NET_01() {
+  local n b
+  for n in "${NODES[@]}"; do
+    for b in "$BOND_API" "$BOND_CEPH"; do
+      evn "$n" "bond_$b" "cat /proc/net/bonding/$b"
+      chk "$n/$b: modo 802.3ad" last_has 'IEEE 802.3ad'
+      chk "$n/$b: due slave con MII Status up" test "$(grep -c '^MII Status: up' <<<"$LAST")" -ge 3
+      chk "$n/$b: partner LACP presente" last_eval '! grep -q "Partner Mac Address: 00:00:00:00:00:00" <<<"$LAST" && grep -q "Partner Mac Address" <<<"$LAST"'
+    done
+  done
+}
+
+reg NET-02 L1 safe bm
+t_NET_02() {
+  local n v b
+  declare -A map=([$VLAN_MGMT]=$BOND_API [$VLAN_OVL]=$BOND_API [$VLAN_EXT]=$BOND_API [$VLAN_CPUB]=$BOND_CEPH [$VLAN_CCLU]=$BOND_CEPH)
+  declare -A nm=([$VLAN_MGMT]=$IFN_MGMT [$VLAN_OVL]=$IFN_OVL [$VLAN_EXT]=$IFN_EXT [$VLAN_CPUB]=$IFN_CPUB [$VLAN_CCLU]=$IFN_CCLU)
+  for n in "${NODES[@]}"; do
+    for v in "${!map[@]}"; do
+      b=${map[$v]}
+      evn "$n" "vlan$v" "ip -d link show ${nm[$v]}"
+      chk "$n: ${nm[$v]} con ID $v" last_has "802.1Q id $v"
+      chk "$n: ${nm[$v]} appartiene a $b" last_has "${nm[$v]}@$b"
+    done
+  done
+}
+
+reg NET-03 L1 safe bm
+t_NET_03() {
+  local n v want m
+  for n in "${NODES[@]}"; do
+    evn "$n" mtu 'ip -o link show'
+    local -A nm=([$VLAN_MGMT]=$IFN_MGMT [$VLAN_OVL]=$IFN_OVL [$VLAN_EXT]=$IFN_EXT [$VLAN_CPUB]=$IFN_CPUB [$VLAN_CCLU]=$IFN_CCLU)
+    for v in $VLAN_OVL $VLAN_CPUB $VLAN_CCLU $VLAN_MGMT $VLAN_EXT; do
+      m=$(sed -n "s/^[0-9]*: ${nm[$v]}[@:].* mtu \([0-9]*\).*/\1/p" <<<"$LAST" | head -n1)
+      case $v in "$VLAN_OVL"|"$VLAN_CPUB"|"$VLAN_CCLU") want=9000;; *) want=1500;; esac
+      chk "$n: ${nm[$v]} MTU $want (rilevato ${m:-assente})" test "${m:-0}" == "$want"
+    done
+  done
+}
+
+reg NET-04 L1 safe bm
+t_NET_04() {
+  local n p i net ipx
+  for n in "${NODES[@]}"; do
+    p=$(peer_of "$n"); i=$(node_idx "$p")
+    for net in "$NET_CPUB" "$NET_OVL" "$NET_CCLU"; do
+      ipx=$(net_ip "$net" "$i")
+      evn "$n" "jumbo_${net##*.}" "ping -M do -s 8972 -c 3 -W 2 $ipx"
+      chk "$n -> $ipx: ping -s 8972 senza perdita" last_has ' 0% packet loss'
+      evn "$n" "oltre_${net##*.}" "ping -M do -s 8973 -c 2 -W 2 $ipx"
+      chk "$n -> $ipx: con -s 8973 deve fallire" last_rc
+    done
+  done
+}
+
+reg NET-05 L1 safe bm
+t_NET_05() {
+  local n p ipx
+  for n in "${NODES[@]}"; do
+    p=$(peer_of "$n"); ipx=$(net_ip "$NET_MGMT" "$(node_idx "$p")")
+    evn "$n" ping1500 "ping -M do -s 1472 -c 3 -W 2 $ipx"
+    chk "$n -> $ipx: ping -s 1472 senza perdita" last_has ' 0% packet loss'
+  done
+}
+
+reg NET-06 L1 safe bm
+t_NET_06() {
+  local n p ipx g
+  for n in "${NODES[@]}"; do
+    p=$(peer_of "$n"); ipx=$(net_ip "$NET_CPUB" "$(node_idx "$p")")
+    if ! nx "$n" 'command -v iperf3' >/dev/null 2>&1 || ! nx "$p" 'command -v iperf3' >/dev/null 2>&1; then
+      nx "$n" 'apt-get install -y -qq iperf3 >/dev/null 2>&1'; nx "$p" 'apt-get install -y -qq iperf3 >/dev/null 2>&1'
+    fi
+    if ! nx "$p" 'command -v iperf3' >/dev/null 2>&1; then skip "iperf3 non installabile sui nodi"; return; fi
+    nx "$p" 'pkill iperf3; nohup iperf3 -s -1 -D >/dev/null 2>&1'; sleep 2
+    evn "$n" "iperf_$p" "iperf3 -c $ipx -P 4 -t 10"
+    g=$(awk '/\[SUM\].*receiver/{print $6; u=$7} END{}' <<<"$LAST")
+    [[ -z $g ]] && g=$(awk '/\[SUM\]/{v=$6} END{print v}' <<<"$LAST")
+    metric "banda_${n}_${p}" "${g:-0}" "Gbit/s"
+    chk_hw "$n -> $p: banda vicina a ${EXP_LINK_GBPS} Gb/s (>= 80%)" num_ge "${g:-0}" "$(awk -v e="$EXP_LINK_GBPS" 'BEGIN{print e*0.8}')"
+  done
+}
+
+reg NET-07 L1 intr bm
+t_NET_07() {
+  local n port pf loss pid
+  n=$(other_node)
+  evn "$n" slave "cat /sys/class/net/$BOND_CEPH/bonding/slaves"
+  port=$(awk '{print $1}' <<<"$LAST")
+  [[ -n $port ]] || { set_status ERROR "slave di $BOND_CEPH non trovato su $n"; return; }
+  info "link abbattuto: $n:$port (bond $BOND_CEPH); ripristino automatico dopo 20 s"
+  pf=$T_DIR/${T_ID}_ping_durante.txt
+  ping -i 0.2 -c 150 -W 1 "$(net_ip "$NET_CPUB" "$(node_idx "$n")")" >"$pf" 2>&1 &
+  pid=$!
+  nx "$n" "nohup bash -c 'sleep 2; ip link set $port down; sleep 20; ip link set $port up' >/dev/null 2>&1 &"
+  sleep 9
+  evn "$n" bond_durante "cat /proc/net/bonding/$BOND_CEPH"
+  chk "durante la prova il bond resta attivo con uno slave" last_has 'MII Status: up'
+  chk "durante la prova uno slave risulta down" last_has 'MII Status: down'
+  wait "$pid"; echo "$pf" >>"$T_DIR/files.lst"
+  loss=$(grep -Eo '[0-9.]+% packet loss' "$pf" | cut -d% -f1)
+  chk "perdita di pacchetti <= 10% (rilevata ${loss:-?}%)" num_le "${loss:-100}" 10
+  sleep 5
+  evn "$n" ripristino "cat /proc/net/bonding/$BOND_CEPH"
+  chk "ripristino: due slave up" test "$(grep -c '^MII Status: up' <<<"$LAST")" -ge 3
+}
+
+reg NET-08 L1 man bm
+t_NET_08() {
+  manual "Concordare con chi opera la rete la disabilitazione delle porte verso UNO dei due switch di accesso.
+Durante la prova, da ogni nodo:
+  cat /proc/net/bonding/bond0 /proc/net/bonding/bond1     # ciascun bond deve restare attivo con 1 slave
+  curl -s http://$VIP:5000/v3 ; ceph -s                    # API e Ceph senza interruzione
+Salvare le uscite e registrare l'esito con:  acceptance_test.sh --run-id <RUN_ID> --out <cartella> --record NET-08=PASS:\"nota\""
+}
+
+reg NET-09 L1 mut bm
+t_NET_09() {
+  local n i
+  n=$CEPH_HOST
+  evc img_crea "rbd create vms/$P-n9 --size 256M"; res_add rbd "vms/$P-n9"
+  nx "$n" "rm -f /tmp/$P-tcpdump.txt; nohup bash -c 'timeout 25 tcpdump -ni $BOND_API -c 20 \"portrange 6800-7300\" >/tmp/$P-tcpdump.txt 2>&1' >/dev/null 2>&1 &"
+  sleep 2
+  evc rbd_bench "rbd bench --io-type write --io-size 4K --io-total 64M vms/$P-n9"
+  sleep 3
+  evn "$n" tcpdump_bond0 "cat /tmp/$P-tcpdump.txt; pkill tcpdump"
+  chk "nessun pacchetto Ceph su $BOND_API" last_has '(^|[^0-9])0 packets captured'
+  evc img_rm "rbd rm vms/$P-n9"
+}
+
+reg NET-10 L1 safe
+t_NET_10() {
+  ev ping_vip ping -c 3 -W 2 "$VIP"
+  chk "il VIP $VIP risponde al ping" last_has ' 0% packet loss|[12] received'
+  ev keystone curl -s -m 8 "http://$VIP:5000/v3"
+  chk "Keystone restituisce il documento JSON di versione" last_has '"version"'
+}
+
+reg NET-11 L1 safe
+t_NET_11() {
+  local n
+  for n in "${NODES[@]}"; do
+    evn "$n" route "ip route; ping -c 2 -W 2 $GW_MGMT"
+    chk "$n: default via $GW_MGMT" last_has "default via $GW_MGMT"
+    chk "$n: gateway di management raggiungibile" last_has '[12] received'
+  done
+}
+
+reg NET-12 L1 safe ext
+t_NET_12() {
+  local p c host bad=0 out=""
+  if [[ -n $EXT_CLIENT_HOST ]]; then
+    ev_run api_dal_client "porte API dal client $EXT_CLIENT_HOST" ssh "${SSH_OPTS[@]}" "$EXT_CLIENT_HOST" \
+      "for p in ${API_PORTS[*]}; do c=\$(curl -s -o /dev/null -m 6 -w '%{http_code}' http://$VIP:\$p/); echo \"porta \$p: HTTP \${c:-000}\"; done"
+  elif [[ -z ${SELF:-} ]]; then
+    ev_run api_dal_runner "porte API dal runner (bastion)" api_ports_ok
+  else
+    skip "eseguire dal bastion sulla rete tenant oppure impostare EXT_CLIENT_HOST"; return
+  fi
+  chk "tutte le porte API raggiungibili sul VIP" last_not 'HTTP 000|nessuna risposta'
+}
