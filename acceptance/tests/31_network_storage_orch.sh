@@ -577,6 +577,9 @@ t_LBA_03() {
   fi
   echo "$names" >"$T_DIR/${T_ID}_risposte.txt"; echo "$T_DIR/${T_ID}_risposte.txt" >>"$T_DIR/files.lst"
   chk "richieste distribuite su due membri" test "$(grep -c . <<<"$names")" -ge 2
+  # DAVE: libera subito le VM di prova: restare vive fino alla cleanup finale
+  # puo' far fallire la creazione dell'osservatore MSK-03 sullo stesso compute.
+  vm_down w1; vm_down w2
 }
 
 reg LBA-04 L3 mut octavia
