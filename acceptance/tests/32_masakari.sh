@@ -89,9 +89,13 @@ t_MSK_02() {
 reg MSK-03 L3 mut
 t_MSK_03() {
   msk_ready || return
-  local a=${COMPUTES[0]} b=${COMPUTES[1]} ip loss migra_rc
+  local a=${COMPUTES[0]} b=${COMPUTES[1]} ip loss migra_rc obs_host
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
-  msk_vm m3 "$a"; vm_up obs --host "$b" 2>/dev/null; vm_wait_ssh m3 240; vm_wait_ssh obs 240
+  msk_vm m3 "$a" || { chk "creazione VM m3" false; return; }
+  vm_up obs --host "$b" || { chk "creazione VM osservatrice" false; return; }
+  obs_host=$(vm_host obs)
+  [[ -n $obs_host && $obs_host != none ]] || { chk "osservatore schedulato" false; return; }
+  vm_wait_ssh m3 240; vm_wait_ssh obs 240
   ip=$(vm_ip m3)
   evo disabilita compute service set --disable --disable-reason "collaudo MSK-03" "$a" nova-compute
   obs_ping_start obs "$ip" 60; sleep 3
