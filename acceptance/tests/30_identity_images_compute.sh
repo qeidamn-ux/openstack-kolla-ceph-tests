@@ -40,7 +40,7 @@ obs_ping_start() {   # obs_ping_start NOME_OSS IP CONTA
 }
 obs_ping_loss() {    # stampa la percentuale di perdita
   local n=$1
-  vm_exec "$n" "i=0; while [ \$i -lt 120 ]; do grep -q 'packet loss' /tmp/$P-ping-$n.txt && break; sleep 1; i=\$((i+1)); done; grep -Eo '[0-9]+% packet loss' /tmp/$P-ping-$n.txt | tail -n1 | grep -Eo '[0-9]+'"
+  vm_exec "$n" "i=0; while [ \$i -lt 120 ]; do grep -q 'packet loss' /tmp/$P-ping-$n.txt && break; sleep 1; i=\$((i+1)); done; grep -Eo '[0-9]+([.][0-9]+)?% packet loss' /tmp/$P-ping-$n.txt | tail -n1 | grep -Eo '[0-9]+([.][0-9]+)?'"
 }
 # crea N VM in blocchi senza attendere; stampa quante diventano ACTIVE; imposta MASS_ERR con quante in ERROR
 mass_create() {   # mass_create PREFISSO FLAVOR TOTALE [BLOCCO]
