@@ -89,18 +89,23 @@ t_MSK_02() {
 reg MSK-03 L3 mut
 t_MSK_03() {
   msk_ready || return
-  local a=${COMPUTES[0]} b=${COMPUTES[1]} ip loss
+  local a=${COMPUTES[0]} b=${COMPUTES[1]} ip loss migra_rc
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   msk_vm m3 "$a"; vm_up obs --host "$b" 2>/dev/null; vm_wait_ssh m3 240; vm_wait_ssh obs 240
   ip=$(vm_ip m3)
   evo disabilita compute service set --disable --disable-reason "collaudo MSK-03" "$a" nova-compute
   obs_ping_start obs "$ip" 60; sleep 3
-  evo migra server migrate --live-migration --wait "$P-m3"
+  evo migra server migrate --live-migration --wait "$P-m3"; migra_rc=$LAST_RC
   evo riabilita compute service set --enable "$a" nova-compute
-  chk "migrazione riuscita" last_rc0
+  # DAVE: LAST_RC dopo 'riabilita' non era piu' quello della migrazione.
+  chk "migrazione riuscita" num_eq "$migra_rc" 0
   chk "la VM non e' piu' su $a" test "$(vm_host m3)" != "$a"
   chk "VM ACTIVE" test "$(vm_status m3)" == ACTIVE
-  sleep 60; loss=$(obs_ping_loss obs); metric "perdita_ping" "${loss:-?}" "%"
+  sleep 60
+  # DAVE: conserva l'evidenza del ping anche quando la perdita non viene misurata.
+  ev_run ping "perdita di pacchetti misurata dall'osservatore" obs_ping_loss obs
+  loss=$LAST
+  metric "perdita_ping" "${loss:-?}" "%"
   chk "perdita di pacchetti contenuta (<=10%)" num_le "${loss:-100}" 10
 }
 

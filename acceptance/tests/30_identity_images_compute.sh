@@ -28,12 +28,17 @@ cirros_file() {
   [[ -s $RUN_DIR/cirros.img ]] || curl -sfL -m 180 -o "$RUN_DIR/cirros.img" "$CIRROS_URL" || return 1
   echo "$RUN_DIR/cirros.img"
 }
-# ping in background dentro una VM osservatrice verso un IP, per misurare la perdita durante una migrazione
+# DAVE: il ping viene avviato dal namespace ovnmeta dell'host dell'osservatore,
+# non dentro la VM: il vecchio nohup/SSH perdeva il file e restituiva una perdita vuota.
 obs_ping_start() {   # obs_ping_start NOME_OSS IP CONTA
-  vm_exec "$1" "nohup sh -c 'ping -c $3 $2 > /tmp/os-ping.txt 2>&1' >/dev/null 2>&1 &"
+  local n=$1 ip=$2 cnt=$3 h
+  h=$(vm_host "$n") || return 3
+  nx "$h" "rm -f /tmp/$P-ping-$n.txt; nohup bash -c 'ip netns exec ovnmeta-$FX_NETID ping -c $cnt $ip > /tmp/$P-ping-$n.txt 2>&1' >/dev/null 2>&1 &"
 }
 obs_ping_loss() {    # stampa la percentuale di perdita
-  vm_exec "$1" "cat /tmp/os-ping.txt" | grep -Eo '[0-9]+% packet loss' | tr -d '% packet loss'
+  local n=$1 h
+  h=$(vm_host "$n") || return 3
+  nx "$h" "for i in \$(seq 1 120); do grep -q 'packet loss' /tmp/$P-ping-$n.txt && break; sleep 1; done; grep -Eo '[0-9]+% packet loss' /tmp/$P-ping-$n.txt | tail -n1 | grep -Eo '[0-9]+'"
 }
 # crea N VM in blocchi senza attendere; stampa quante diventano ACTIVE; imposta MASS_ERR con quante in ERROR
 mass_create() {   # mass_create PREFISSO FLAVOR TOTALE [BLOCCO]

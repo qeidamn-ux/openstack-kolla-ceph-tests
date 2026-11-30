@@ -549,6 +549,9 @@ t_LBA_03() {
   printf '#!/bin/sh\nwhile true; do echo -e "HTTP/1.1 200 OK\\r\\n\\r\\n$(hostname)" | nc -l -p 80; done &\n' >"$RUN_DIR/web.sh"
   vm_up w1 --user-data "$RUN_DIR/web.sh" --host "${NODES[0]}"
   vm_up w2 --user-data "$RUN_DIR/web.sh" --host "${NODES[1]}"
+  # DAVE: --wait restituisce la VM ACTIVE ma l'indirizzo puo' non essere ancora
+  # popolato; senza questa attesa vm_ip w2 era vuoto e il secondo membro non veniva creato.
+  vm_wait_ssh w1 240; vm_wait_ssh w2 240
   openstack security group rule create --ingress --protocol tcp --dst-port 80 "$FX_SG" >/dev/null 2>&1
   if [[ $(lba_provider) == ovn ]]; then
     proto=TCP; alg=SOURCE_IP_PORT; health=TCP
