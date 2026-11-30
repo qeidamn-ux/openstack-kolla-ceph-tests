@@ -168,15 +168,19 @@ if (( SWEEP )); then
   done
   for s in $(openstack router list -f value -c ID -c Name | awk '$2 ~ /^os-acc-/{print $1}'); do
     openstack router unset --external-gateway "$s" 2>/dev/null
-    for p in $(openstack port list --router "$s" -f value -c ID); do
-      owner=$(openstack port show "$p" -f value -c device_owner 2>/dev/null)
-      [[ $owner == network:router_interface ]] || continue
-      sn=$(openstack port show "$p" -f value -c fixed_ips | grep -o "subnet_id='[^']*'" | cut -d"'" -f2 | head -n1)
-      [[ -n $sn ]] && openstack router remove subnet "$s" "$sn" 2>/dev/null
+    # DAVE: non fidarsi di 'port list --router': in questa CLI non elenca
+    # sempre le interfacce e il router resta bloccato dal device_owner.
+    # Rimuovi prima tutte le subnet della fixture dal router.
+    for sn in $(openstack subnet list -f value -c ID -c Name | awk '$2 ~ /^os-acc-/{print $1}'); do
+      openstack router remove subnet "$s" "$sn" 2>/dev/null || true
+    done
+    # Poi elimina eventuali porte ancora agganciate al router (JSON, non colonne posizionali).
+    for p in $(ROUTER_ID="$s" openstack port list -f json | python3 -c 'import json,os,sys
+d=json.load(sys.stdin); r=os.environ["ROUTER_ID"]
+[print(x.get("ID") or x.get("id","")) for x in d if (x.get("Device ID") or x.get("device_id") or "")==r]' 2>/dev/null); do
       openstack port delete "$p" 2>/dev/null || true
     done
-    for p in $(openstack port list --router "$s" -f value -c ID); do openstack port delete "$p" 2>/dev/null || true; done
-    openstack router delete "$s"
+    openstack router delete "$s" 2>/dev/null || true
   done
   for s in $(openstack network list -f value -c ID -c Name | awk '$2 ~ /^os-acc-/{print $1}'); do openstack network delete "$s"; done
   for s in $(openstack security group list -f value -c ID -c Name | awk '$2 ~ /^os-acc-/{print $1}'); do openstack security group delete "$s"; done
