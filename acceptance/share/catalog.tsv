@@ -87,7 +87,7 @@ OVN-06	Traffico East-West	Due VM su nodi diversi della stessa rete, ping recipro
 OVN-07	MTU dentro le VM	Nella VM ping -M do -s 1472 <altra VM>	Riesce; con -s 1473 fallisce	9.5.4 Rete tenant, Neutron con OVN (OVN)
 OVN-08	Security group	Togliere e rimettere la regola ICMP del gruppo default	Ping bloccato, poi di nuovo consentito	9.5.4 Rete tenant, Neutron con OVN (OVN)
 OVN-09	Port security	Modificare manualmente IP o MAC dentro la VM	Il traffico spoofato viene scartato	9.5.4 Rete tenant, Neutron con OVN (OVN)
-OVN-10	Rete provider	Creare provider-ext flat su physnet1 con la subnet tenant; avviare una VM	Indirizzo dal pool, configurazione provider valida	9.5.4 Rete tenant, Neutron con OVN (OVN)
+OVN-10	Rete provider	Riusare la rete esterna esistente e verificarne subnet/CIDR via API; nessuna VM sulla provider	Rete esterna e CIDR rilevati, configurazione provider valida	9.5.4 Rete tenant, Neutron con OVN (OVN)
 OVN-11	Floating IP	openstack floating ip create provider-ext e associazione a una VM	Raggiungibile dalla rete tenant, solo se uplink e gateway della rete tenant sono pronti [DA CONFERMARE]	9.5.4 Rete tenant, Neutron con OVN (OVN)
 OVN-12	Persistenza	kolla-ansible reconfigure senza modifiche, poi OVN-02 e OVN-06	Chassis ancora con nome corto, VM raggiungibili	9.5.4 Rete tenant, Neutron con OVN (OVN)
 BLK-01	Servizi	openstack volume service list	cinder-volume su RBD e scheduler in up	9.5.5 Storage a blocchi, Cinder (BLK)

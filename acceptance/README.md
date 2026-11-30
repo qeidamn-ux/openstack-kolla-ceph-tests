@@ -92,7 +92,7 @@ questi test non è stato eseguito.
   con OVN i test LBA usano TCP/`SOURCE_IP_PORT`; con Masakari in Fase A lo stato senza fencing diventa `LIMITE`.
 * **Immagine `os-testvm`** (fio, iperf3, ping completo) per OVN-07, PRF-03..06, PRF-09, RES-01: `tools/make_testvm_image.sh --upload`. Senza di essa quei test risultano SKIP.
 * **BMC**: `BMC_HOSTS=(ip1 ip2 ip3)`, `IPMI_USER`, `ACC_IPMI_PASS` per HA-07..10, CEPH-11, MSK-07..13, RES-02/09/10.
-* **Rete tenant/provider** (`EXT_CIDR`, gateway, pool, `EXT_CLIENT_HOST`) per OVN-10/11, NET-12, SCR-01: valori ancora **[DA CONFERMARE]**.
+* **Rete tenant/provider** (`EXT_CIDR`, gateway, pool, `EXT_CLIENT_HOST`) per OVN-10/11, NET-12, SCR-01: `EXT_CIDR` e' solo un override; OVN-10 rileva la rete esterna reale e non crea reti/VM sulla provider. `EXT_CLIENT_HOST` resta **[DA CONFERMARE]**.
 * GPU (`GPU_NODE`, ...) e `BACKUP_DEST` solo se pertinenti.
 * **E2E-01** esegue `../03b_functional_tests_3NODE.sh`: va lanciato come root dall'host di deploy (usa la chiave SSH di deploy) e lascia/rimuove le sue risorse `os-target`, `os-probe`, `os-vol`.
 

@@ -139,41 +139,33 @@ t_OVN_09() {
 
 reg OVN-10 L3 mut ext
 t_OVN_10() {
-  local nid
+  local nid sid cidr
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
 
-  # se EXT_CIDR non e' specificato, prova a ricavarlo da una rete esterna esistente
-  if [[ -z ${EXT_CIDR:-} ]]; then
-    evo ext_find_net network list --external -f json
-    EXT_NET_ID=$(pyj "next((n.get('ID') or n.get('id','') for n in d), '')")
-    if [[ -n ${EXT_NET_ID:-} ]]; then
-      evo ext_find_sub subnet list -f json
-      EXT_CIDR=$(pyj "next(((s.get('Subnet') or s.get('CIDR') or s.get('subnet_range') or '') for s in d if (s.get('Network') or s.get('Network ID') or s.get('network_id') or '')=='$EXT_NET_ID' and (s.get('Subnet') or s.get('CIDR') or s.get('subnet_range'))), '')")
-      info "rete esterna rilevata automaticamente: ${EXT_NET_ID}${EXT_CIDR:+ (subnet $EXT_CIDR)}"
-    fi
-  fi
-  [[ -n ${EXT_CIDR:-} ]] || { skip "subnet tenant non disponibile (EXT_CIDR) [DA CONFERMARE]"; return; }
-
-  # riusa la rete/subnet esterna gia' configurata per EXT_CIDR, se presente
+  # DAVE: riusa sempre la rete esterna di produzione. Il test non crea reti
+  # provider e non avvia VM collegate direttamente alla rete esterna.
   nid=${EXT_NET_ID:-}
   if [[ -z $nid ]]; then
-    evo ext_find subnet list -f json
-    nid=$(pyj "next((x.get('Network') or x.get('Network ID') or x.get('network_id','') for x in d if (x.get('Subnet') or x.get('CIDR') or x.get('subnet_range') or '')=='$EXT_CIDR'), '')")
+    evo ext_find_net network list --external -f json
+    nid=$(pyj "next((n.get('ID') or n.get('id','') for n in d if not str(n.get('Name') or n.get('name','')).startswith('os-acc-')), '')")
   fi
-  if [[ -n $nid ]]; then
-    EXT_NET_ID=$nid
-    info "uso rete/subnet esterna esistente (rete $nid, CIDR $EXT_CIDR)"
-    chk "rete esterna per EXT_CIDR gia' presente ($nid)" test -n "$nid"
-  else
-    evo ext_net network create --external --provider-network-type flat --provider-physical-network "$EXT_PHYSNET" -f value -c id "$P-provider-ext"; nid=$LAST; res_add network "$nid"
-    chk "rete provider flat creata" last_rc0
-    evo ext_sub subnet create --network "$nid" --subnet-range "$EXT_CIDR" ${EXT_GW:+--gateway "$EXT_GW"} ${EXT_POOL_START:+--allocation-pool "start=$EXT_POOL_START,end=$EXT_POOL_END"} --no-dhcp -f value -c id "$P-provider-sub"; res_add subnet "$LAST"
-    chk "subnet tenant creata" last_rc0
-    EXT_NET_ID=$nid
+  [[ -n $nid ]] || { skip "nessuna rete esterna configurata o rilevata"; return; }
+
+  evo ext_find_sub subnet list -f json
+  sid=$(pyj "next((s.get('ID') or s.get('id','') for s in d if (s.get('Network') or s.get('Network ID') or s.get('network_id') or '')=='$nid'), '')")
+  [[ -n $sid ]] || { skip "nessuna subnet sulla rete esterna $nid"; return; }
+  cidr=$(pyj "next(((s.get('Subnet') or s.get('CIDR') or s.get('subnet_range') or '') for s in d if (s.get('ID') or s.get('id',''))=='$sid'), '')")
+  [[ -n $cidr ]] || { skip "CIDR non rilevato per la subnet $sid"; return; }
+
+  if [[ -n ${EXT_CIDR:-} && ${EXT_CIDR} != "$cidr" ]]; then
+    note "EXT_CIDR configurato ($EXT_CIDR) diverso dalla rete esterna reale ($cidr): uso quest'ultima"
   fi
-  vm_up pv --net "$EXT_NET_ID" && info "VM sulla rete provider avviata"
-  evo indirizzo server show "$P-pv" -f value -c addresses
-  chk "indirizzo dal pool tenant" last_has "${EXT_CIDR%.*}\\."
+  EXT_NET_ID=$nid
+  EXT_CIDR=$cidr
+  info "riuso rete esterna $nid (subnet $sid, CIDR $cidr)"
+
+  chk "rete esterna esistente con subnet ($nid)" test -n "$sid"
+  chk "CIDR esterno rilevato ($cidr)" test -n "$cidr"
 }
 
 reg OVN-11 L3 mut ext
