@@ -545,7 +545,7 @@ t_LBA_03() {
   [[ -n ${LB_ID:-} ]] || t_LBA_02
   [[ -n ${LB_ID:-} ]] || return
   lba_router || { set_status ERROR "router per il VIP OVN non disponibile"; return; }
-  local i vip names proto alg health gw h base dev src srcs
+  local i vip names proto alg health
   printf '#!/bin/sh\nwhile true; do echo -e "HTTP/1.1 200 OK\\r\\n\\r\\n$(hostname)" | nc -l -p 80; done &\n' >"$RUN_DIR/web.sh"
   vm_up w1 --user-data "$RUN_DIR/web.sh" --host "${NODES[0]}" || { chk "creazione VM w1" false; return; }
   vm_up w2 --user-data "$RUN_DIR/web.sh" --host "${NODES[1]}" || { chk "creazione VM w2" false; return; }
@@ -565,34 +565,18 @@ t_LBA_03() {
   evo health loadbalancer healthmonitor create --type "$health" --delay 5 --timeout 3 --max-retries 3 --wait "$P-p1"
   evo vip loadbalancer show "$LB_ID" -f value -c vip_address; vip=$LAST
   sleep 20
-  h=$(vm_host w1)
-  if [[ $(lba_provider) == ovn ]]; then
-    gw=$(openstack subnet show "$FX_SUB" -f value -c gateway_ip)
-    ev_run rotta_vip "OVN: rotta al VIP $vip via gateway $gw" nx "$h" "ip netns exec ovnmeta-$FX_NETID ip route replace $vip/32 via $gw"
-    # DAVE: SOURCE_IP_PORT in OVN e' un hash a 5 tuple. Variare solo la porta
-    # sorgente puo' mantenere lo stesso bucket: aggiungo IP sorgente dedicati
-    # al namespace ovnmeta e vario anche quelli.
-    base=${gw%.*}
-    dev=$(nx "$h" "ip netns exec ovnmeta-$FX_NETID ip -o -4 route get $gw | awk '{for(i=1;i<=NF;i++) if(\$i==\"dev\"){print \$(i+1); exit}}'")
-    [[ -n $dev ]] || { set_status ERROR "interfaccia ovnmeta non trovata per il gateway $gw"; return; }
-    ev_run src_ip "OVN: IP sorgente aggiunti per variare l'hash" nx "$h" "for ip in $base.201 $base.202 $base.203 $base.204; do ip netns exec ovnmeta-$FX_NETID ip addr add \$ip/24 dev $dev 2>/dev/null || true; done; ip netns exec ovnmeta-$FX_NETID ip -4 -o addr show dev $dev"
-    ev_run membri_stato "stato membri dopo health monitor" openstack loadbalancer member list "$P-p1"
-    # DAVE: l'ambiente ha http_proxy=10.173.119.123:8080 e no_proxy non copre
-    # la rete tenant: senza --noproxy tutte le curl al VIP escono dal proxy.
-    for i in w1 w2; do
-      ev_run "web_$i" "verifica server web su $i" nx "$h" "ip netns exec ovnmeta-$FX_NETID curl --noproxy '*' -sS -m 5 http://$(vm_ip "$i")/ 2>&1"
-    done
-    ev_run curl_vip_diag "diagnostico curl al VIP" nx "$h" "ip netns exec ovnmeta-$FX_NETID curl --noproxy '*' -v -m 6 http://$vip/ 2>&1"
-    vm_ping_from_ns "$h" "$vip" "$FX_NETID" -c 1 >/dev/null 2>&1 || true
-    # DAVE: include anche l'IP legittimo del namespace (.2): gli IP aggiunti
-    # possono essere scartati dalla port security di OVN.
-    srcs=("$base.2" "$base.201" "$base.202" "$base.203" "$base.204")
-    names=$(for i in $(seq 1 25); do src=${srcs[$(( (i - 1) % 5 ))]}; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl --noproxy '*' -s -m 4 --interface $src --local-port $((41000+i)) http://$vip/"; done \
-      | sed -E 's/<[^>]*>//g' | sort -u)
-    note "SOURCE_IP_PORT e' un hash su ip/porte, non un round-robin: variati sia IP sorgente sia porta sorgente"
-  else
-    names=$(for i in $(seq 1 10); do vm_ping_from_ns "$h" "$vip" "$FX_NETID" -c 1 >/dev/null 2>&1; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl --noproxy '*' -s -m 4 http://$vip/"; done | sort -u)
-  fi
+  # DAVE: le richieste vengono generate DENTRO le VM, quindi sulla rete tenant:
+  # non passano dalla rete di management ne' dal proxy HTTP dell'ambiente.
+  # Due VM = due IP sorgente diversi, sufficienti per variare l'hash SOURCE_IP_PORT.
+  ev_run membri_stato "stato membri dopo health monitor" openstack loadbalancer member list "$P-p1"
+  names=""
+  for i in w1 w2; do
+    ev_run "vip_da_$i" "richieste HTTP al VIP da $i" vm_exec "$i" \
+      "for k in 1 2 3 4 5; do wget -qO- -T 4 http://$vip/ 2>/dev/null; done"
+    names+="$LAST"$'\n'
+  done
+  names=$(grep -v '^[[:space:]]*$' <<<"$names" | sort -u)
+  note "richieste HTTP al VIP generate dentro le VM (rete tenant, senza proxy)"
   echo "$names" >"$T_DIR/${T_ID}_risposte.txt"; echo "$T_DIR/${T_ID}_risposte.txt" >>"$T_DIR/files.lst"
   chk "richieste distribuite su due membri" test "$(grep -c . <<<"$names")" -ge 2
   # DAVE: libera subito le VM di prova: restare vive fino alla cleanup finale
