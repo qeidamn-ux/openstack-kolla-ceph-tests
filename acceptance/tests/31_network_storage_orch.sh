@@ -547,8 +547,8 @@ t_LBA_03() {
   lba_router || { set_status ERROR "router per il VIP OVN non disponibile"; return; }
   local i vip names proto alg health gw h
   printf '#!/bin/sh\nwhile true; do echo -e "HTTP/1.1 200 OK\\r\\n\\r\\n$(hostname)" | nc -l -p 80; done &\n' >"$RUN_DIR/web.sh"
-  vm_up w1 --user-data "$RUN_DIR/web.sh" --host "${NODES[0]}"
-  vm_up w2 --user-data "$RUN_DIR/web.sh" --host "${NODES[1]}"
+  vm_up w1 --user-data "$RUN_DIR/web.sh" --host "${NODES[0]}" || { chk "creazione VM w1" false; return; }
+  vm_up w2 --user-data "$RUN_DIR/web.sh" --host "${NODES[1]}" || { chk "creazione VM w2" false; return; }
   # DAVE: --wait restituisce la VM ACTIVE ma l'indirizzo puo' non essere ancora
   # popolato; senza questa attesa vm_ip w2 era vuoto e il secondo membro non veniva creato.
   vm_wait_ssh w1 240; vm_wait_ssh w2 240
