@@ -545,7 +545,7 @@ t_LBA_03() {
   [[ -n ${LB_ID:-} ]] || t_LBA_02
   [[ -n ${LB_ID:-} ]] || return
   lba_router || { set_status ERROR "router per il VIP OVN non disponibile"; return; }
-  local i vip names proto alg health gw h
+  local i vip names proto alg health gw h base dev
   printf '#!/bin/sh\nwhile true; do echo -e "HTTP/1.1 200 OK\\r\\n\\r\\n$(hostname)" | nc -l -p 80; done &\n' >"$RUN_DIR/web.sh"
   vm_up w1 --user-data "$RUN_DIR/web.sh" --host "${NODES[0]}" || { chk "creazione VM w1" false; return; }
   vm_up w2 --user-data "$RUN_DIR/web.sh" --host "${NODES[1]}" || { chk "creazione VM w2" false; return; }
@@ -569,9 +569,16 @@ t_LBA_03() {
   if [[ $(lba_provider) == ovn ]]; then
     gw=$(openstack subnet show "$FX_SUB" -f value -c gateway_ip)
     ev_run rotta_vip "OVN: rotta al VIP $vip via gateway $gw" nx "$h" "ip netns exec ovnmeta-$FX_NETID ip route replace $vip/32 via $gw"
-    names=$(for i in $(seq 1 20); do nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -s -m 4 --local-port $((41000+i)) http://$vip/"; done \
+    # DAVE: SOURCE_IP_PORT in OVN e' un hash a 5 tuple. Variare solo la porta
+    # sorgente puo' mantenere lo stesso bucket: aggiungo IP sorgente dedicati
+    # al namespace ovnmeta e vario anche quelli.
+    base=${gw%.*}
+    dev=$(nx "$h" "ip netns exec ovnmeta-$FX_NETID ip -o -4 route get $gw | awk '{for(i=1;i<=NF;i++) if(\$i==\"dev\"){print \$(i+1); exit}}'")
+    [[ -n $dev ]] || { set_status ERROR "interfaccia ovnmeta non trovata per il gateway $gw"; return; }
+    ev_run src_ip "OVN: IP sorgente aggiunti per variare l'hash" nx "$h" "for ip in $base.201 $base.202 $base.203 $base.204; do ip netns exec ovnmeta-$FX_NETID ip addr add \$ip/24 dev $dev 2>/dev/null || true; done; ip netns exec ovnmeta-$FX_NETID ip -4 -o addr show dev $dev"
+    names=$(for i in $(seq 1 24); do src="$base.$((200 + i % 4))"; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -s -m 4 --interface $src --local-port $((41000+i)) http://$vip/"; done \
       | sed -E 's/<[^>]*>//g' | sort -u)
-    note "SOURCE_IP_PORT e' un hash su ip/porte, non un round-robin: le porte sorgenti sono state variate di proposito"
+    note "SOURCE_IP_PORT e' un hash su ip/porte, non un round-robin: variati sia IP sorgente sia porta sorgente"
   else
     names=$(for i in $(seq 1 10); do vm_ping_from_ns "$h" "$vip" "$FX_NETID" -c 1 >/dev/null 2>&1; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -s -m 4 http://$vip/"; done | sort -u)
   fi
