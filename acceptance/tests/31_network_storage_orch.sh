@@ -577,19 +577,21 @@ t_LBA_03() {
     [[ -n $dev ]] || { set_status ERROR "interfaccia ovnmeta non trovata per il gateway $gw"; return; }
     ev_run src_ip "OVN: IP sorgente aggiunti per variare l'hash" nx "$h" "for ip in $base.201 $base.202 $base.203 $base.204; do ip netns exec ovnmeta-$FX_NETID ip addr add \$ip/24 dev $dev 2>/dev/null || true; done; ip netns exec ovnmeta-$FX_NETID ip -4 -o addr show dev $dev"
     ev_run membri_stato "stato membri dopo health monitor" openstack loadbalancer member list "$P-p1"
+    # DAVE: l'ambiente ha http_proxy=10.173.119.123:8080 e no_proxy non copre
+    # la rete tenant: senza --noproxy tutte le curl al VIP escono dal proxy.
     for i in w1 w2; do
-      ev_run "web_$i" "verifica server web su $i" nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -sS -m 5 http://$(vm_ip "$i")/ 2>&1"
+      ev_run "web_$i" "verifica server web su $i" nx "$h" "ip netns exec ovnmeta-$FX_NETID curl --noproxy '*' -sS -m 5 http://$(vm_ip "$i")/ 2>&1"
     done
-    ev_run curl_vip_diag "diagnostico curl al VIP" nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -v -m 6 http://$vip/ 2>&1"
+    ev_run curl_vip_diag "diagnostico curl al VIP" nx "$h" "ip netns exec ovnmeta-$FX_NETID curl --noproxy '*' -v -m 6 http://$vip/ 2>&1"
     vm_ping_from_ns "$h" "$vip" "$FX_NETID" -c 1 >/dev/null 2>&1 || true
     # DAVE: include anche l'IP legittimo del namespace (.2): gli IP aggiunti
     # possono essere scartati dalla port security di OVN.
     srcs=("$base.2" "$base.201" "$base.202" "$base.203" "$base.204")
-    names=$(for i in $(seq 1 25); do src=${srcs[$(( (i - 1) % 5 ))]}; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -s -m 4 --interface $src --local-port $((41000+i)) http://$vip/"; done \
+    names=$(for i in $(seq 1 25); do src=${srcs[$(( (i - 1) % 5 ))]}; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl --noproxy '*' -s -m 4 --interface $src --local-port $((41000+i)) http://$vip/"; done \
       | sed -E 's/<[^>]*>//g' | sort -u)
     note "SOURCE_IP_PORT e' un hash su ip/porte, non un round-robin: variati sia IP sorgente sia porta sorgente"
   else
-    names=$(for i in $(seq 1 10); do vm_ping_from_ns "$h" "$vip" "$FX_NETID" -c 1 >/dev/null 2>&1; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -s -m 4 http://$vip/"; done | sort -u)
+    names=$(for i in $(seq 1 10); do vm_ping_from_ns "$h" "$vip" "$FX_NETID" -c 1 >/dev/null 2>&1; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl --noproxy '*' -s -m 4 http://$vip/"; done | sort -u)
   fi
   echo "$names" >"$T_DIR/${T_ID}_risposte.txt"; echo "$T_DIR/${T_ID}_risposte.txt" >>"$T_DIR/files.lst"
   chk "richieste distribuite su due membri" test "$(grep -c . <<<"$names")" -ge 2
