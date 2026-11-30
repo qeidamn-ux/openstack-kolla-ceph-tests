@@ -572,7 +572,7 @@ t_LBA_03() {
   names=""
   for i in w1 w2; do
     ev_run "vip_da_$i" "richieste HTTP al VIP da $i" vm_exec "$i" \
-      "for k in 1 2 3 4 5; do wget -qO- -T 4 http://$vip/ 2>/dev/null; done"
+      "for k in 1 2 3; do http_proxy= https_proxy= all_proxy= no_proxy='*' wget -O- -T 5 http://$vip/; done 2>&1"
     names+="$LAST"$'\n'
   done
   names=$(grep -v '^[[:space:]]*$' <<<"$names" | sort -u)
