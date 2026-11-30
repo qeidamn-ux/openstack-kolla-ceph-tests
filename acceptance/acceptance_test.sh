@@ -162,12 +162,18 @@ if (( SWEEP )); then
   for s in $(openstack stack list -f value -c ID -c "Stack Name" | awk '$2 ~ /^os-acc-/{print $1}'); do openstack stack delete -y --wait "$s"; done
   for s in $(openstack volume snapshot list --all-projects -f value -c ID -c Name | awk '$2 ~ /^os-acc-/{print $1}'); do openstack volume snapshot delete --force "$s"; done
   for s in $(openstack volume list --all-projects -f value -c ID -c Name | awk '$2 ~ /^os-acc-/{print $1}'); do openstack volume set --state available "$s"; openstack volume delete --purge "$s"; done
+  # DAVE: i load balancer OVN lasciano porte ovn-lb:vip / ovn-lb-hm che bloccano la rete.
+  for s in $(openstack loadbalancer list -f value -c id -c name | awk '$2 ~ /^os-acc-/{print $1}'); do
+    openstack loadbalancer delete --cascade "$s" 2>/dev/null || openstack loadbalancer delete "$s" 2>/dev/null || true
+  done
   for s in $(openstack router list -f value -c ID -c Name | awk '$2 ~ /^os-acc-/{print $1}'); do
     openstack router unset --external-gateway "$s" 2>/dev/null
     for p in $(openstack port list --router "$s" -f value -c ID -c "Device Owner" | awk '$2=="network:router_interface"{print $1}'); do
       sn=$(openstack port show "$p" -f value -c fixed_ips | grep -o "subnet_id='[^']*'" | cut -d"'" -f2 | head -n1)
       [[ -n $sn ]] && openstack router remove subnet "$s" "$sn" 2>/dev/null
+      openstack port delete "$p" 2>/dev/null || true
     done
+    for p in $(openstack port list --router "$s" -f value -c ID); do openstack port delete "$p" 2>/dev/null || true; done
     openstack router delete "$s"
   done
   for s in $(openstack network list -f value -c ID -c Name | awk '$2 ~ /^os-acc-/{print $1}'); do openstack network delete "$s"; done
