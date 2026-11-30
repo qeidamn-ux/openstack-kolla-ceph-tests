@@ -256,7 +256,10 @@ t_NET_09() {
   sleep 2
   evc rbd_bench "rbd bench --io-type write --io-size 4K --io-total 64M vms/$P-n9"
   sleep 3
-  evn "$n" tcpdump_bond0 "cat /tmp/$P-tcpdump.txt; pkill tcpdump"
+  # DAVE: tcpdump scrive il riepilogo "N packets captured" solo quando termina.
+  # Il vecchio codice faceva cat prima di pkill, quindi il summary non c'era mai
+  # e il test dava FAIL anche con zero pacchetti Ceph su $BOND_API.
+  evn "$n" tcpdump_bond0 "pkill -TERM tcpdump 2>/dev/null || true; for i in 1 2 3 4 5; do grep -q 'packets captured' /tmp/$P-tcpdump.txt && break; sleep 1; done; cat /tmp/$P-tcpdump.txt"
   chk "nessun pacchetto Ceph su $BOND_API" last_has '(^|[^0-9])0 packets captured'
   evc img_rm "rbd rm vms/$P-n9"
 }
