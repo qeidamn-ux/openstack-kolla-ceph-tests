@@ -545,7 +545,7 @@ t_LBA_03() {
   [[ -n ${LB_ID:-} ]] || t_LBA_02
   [[ -n ${LB_ID:-} ]] || return
   lba_router || { set_status ERROR "router per il VIP OVN non disponibile"; return; }
-  local i vip names proto alg health gw h base dev
+  local i vip names proto alg health gw h base dev src srcs
   printf '#!/bin/sh\nwhile true; do echo -e "HTTP/1.1 200 OK\\r\\n\\r\\n$(hostname)" | nc -l -p 80; done &\n' >"$RUN_DIR/web.sh"
   vm_up w1 --user-data "$RUN_DIR/web.sh" --host "${NODES[0]}" || { chk "creazione VM w1" false; return; }
   vm_up w2 --user-data "$RUN_DIR/web.sh" --host "${NODES[1]}" || { chk "creazione VM w2" false; return; }
@@ -576,7 +576,16 @@ t_LBA_03() {
     dev=$(nx "$h" "ip netns exec ovnmeta-$FX_NETID ip -o -4 route get $gw | awk '{for(i=1;i<=NF;i++) if(\$i==\"dev\"){print \$(i+1); exit}}'")
     [[ -n $dev ]] || { set_status ERROR "interfaccia ovnmeta non trovata per il gateway $gw"; return; }
     ev_run src_ip "OVN: IP sorgente aggiunti per variare l'hash" nx "$h" "for ip in $base.201 $base.202 $base.203 $base.204; do ip netns exec ovnmeta-$FX_NETID ip addr add \$ip/24 dev $dev 2>/dev/null || true; done; ip netns exec ovnmeta-$FX_NETID ip -4 -o addr show dev $dev"
-    names=$(for i in $(seq 1 24); do src="$base.$((201 + (i - 1) % 4))"; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -s -m 4 --interface $src --local-port $((41000+i)) http://$vip/"; done \
+    ev_run membri_stato "stato membri dopo health monitor" openstack loadbalancer member list "$P-p1"
+    for i in w1 w2; do
+      ev_run "web_$i" "verifica server web su $i" nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -sS -m 5 http://$(vm_ip "$i")/ 2>&1"
+    done
+    ev_run curl_vip_diag "diagnostico curl al VIP" nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -v -m 6 http://$vip/ 2>&1"
+    vm_ping_from_ns "$h" "$vip" "$FX_NETID" -c 1 >/dev/null 2>&1 || true
+    # DAVE: include anche l'IP legittimo del namespace (.2): gli IP aggiunti
+    # possono essere scartati dalla port security di OVN.
+    srcs=("$base.2" "$base.201" "$base.202" "$base.203" "$base.204")
+    names=$(for i in $(seq 1 25); do src=${srcs[$(( (i - 1) % 5 ))]}; nx "$h" "ip netns exec ovnmeta-$FX_NETID curl -s -m 4 --interface $src --local-port $((41000+i)) http://$vip/"; done \
       | sed -E 's/<[^>]*>//g' | sort -u)
     note "SOURCE_IP_PORT e' un hash su ip/porte, non un round-robin: variati sia IP sorgente sia porta sorgente"
   else
