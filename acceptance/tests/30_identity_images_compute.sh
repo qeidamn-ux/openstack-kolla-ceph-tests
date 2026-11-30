@@ -31,21 +31,16 @@ cirros_file() {
 # DAVE: il ping viene avviato dal namespace ovnmeta dell'host dell'osservatore,
 # non dentro la VM: il vecchio nohup/SSH perdeva il file e restituiva una perdita vuota.
 # DAVE: Nova restituisce 'none' come host per una VM non schedulata: non usarlo come hostname SSH.
-obs_ping_host() {
-  local n=$1 h
-  h=$(vm_host "$n") || return 3
-  [[ -n $h && $h != none ]] || { LAST="VM $n senza host assegnato ($h)"; return 3; }
-  echo "$h"
-}
+# DAVE: il ping deve partire da dentro la VM osservatrice. Il vecchio metodo
+# usava il namespace ovnmeta dell'hypervisor e dava 100% di perdita quando la
+# VM migrava su un altro nodo (overlay non equivalente al traffico tenant).
 obs_ping_start() {   # obs_ping_start NOME_OSS IP CONTA
-  local n=$1 ip=$2 cnt=$3 h
-  h=$(obs_ping_host "$n") || return 3
-  nx "$h" "rm -f /tmp/$P-ping-$n.txt; nohup bash -c 'ip netns exec ovnmeta-$FX_NETID ping -c $cnt $ip > /tmp/$P-ping-$n.txt 2>&1' >/dev/null 2>&1 &"
+  local n=$1 ip=$2 cnt=$3
+  vm_exec "$n" "rm -f /tmp/$P-ping-$n.txt; nohup ping -c $cnt $ip > /tmp/$P-ping-$n.txt 2>&1 &" >/dev/null 2>&1
 }
 obs_ping_loss() {    # stampa la percentuale di perdita
-  local n=$1 h
-  h=$(obs_ping_host "$n") || return 3
-  nx "$h" "for i in \$(seq 1 120); do grep -q 'packet loss' /tmp/$P-ping-$n.txt && break; sleep 1; done; grep -Eo '[0-9]+% packet loss' /tmp/$P-ping-$n.txt | tail -n1 | grep -Eo '[0-9]+'"
+  local n=$1
+  vm_exec "$n" "i=0; while [ \$i -lt 120 ]; do grep -q 'packet loss' /tmp/$P-ping-$n.txt && break; sleep 1; i=\$((i+1)); done; grep -Eo '[0-9]+% packet loss' /tmp/$P-ping-$n.txt | tail -n1 | grep -Eo '[0-9]+'"
 }
 # crea N VM in blocchi senza attendere; stampa quante diventano ACTIVE; imposta MASS_ERR con quante in ERROR
 mass_create() {   # mass_create PREFISSO FLAVOR TOTALE [BLOCCO]
