@@ -168,7 +168,9 @@ if (( SWEEP )); then
   done
   for s in $(openstack router list -f value -c ID -c Name | awk '$2 ~ /^os-acc-/{print $1}'); do
     openstack router unset --external-gateway "$s" 2>/dev/null
-    for p in $(openstack port list --router "$s" -f value -c ID -c "Device Owner" | awk '$2=="network:router_interface"{print $1}'); do
+    for p in $(openstack port list --router "$s" -f value -c ID); do
+      owner=$(openstack port show "$p" -f value -c device_owner 2>/dev/null)
+      [[ $owner == network:router_interface ]] || continue
       sn=$(openstack port show "$p" -f value -c fixed_ips | grep -o "subnet_id='[^']*'" | cut -d"'" -f2 | head -n1)
       [[ -n $sn ]] && openstack router remove subnet "$s" "$sn" 2>/dev/null
       openstack port delete "$p" 2>/dev/null || true
