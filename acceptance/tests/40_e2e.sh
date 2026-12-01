@@ -69,10 +69,12 @@ t_E2E_02() {
   e2e_member_gone volume "$vol" 120
   evm d4 openstack router remove subnet "$rt" "$sub"; evm d5 openstack router delete "$rt"
   evm d6 openstack network delete "$net"; evm d7 openstack keypair delete "$t-key"; evm d8 openstack security group delete "$t-sg"
+  # FIX: il progetto member e' condiviso con altri test (es. q1/q2 di IAM-05): contano solo le risorse
+  # di questo scenario, con il prefisso $t-
   evm resto openstack server list -f value -c Name
-  chk "nessuna VM residua" test -z "$LAST"
+  chk "nessuna VM residua dello scenario" bash -c '! grep -q "^$1-" <<<"$2"' _ "$t" "$LAST"
   evm resto2 openstack volume list -f value -c Name
-  chk "nessun volume residuo" test -z "$LAST"
+  chk "nessun volume residuo dello scenario" bash -c '! grep -q "^$1-" <<<"$2"' _ "$t" "$LAST"
 }
 e2e_member_wait() {  # e2e_member_wait "volume"|"volume snapshot" ID STATO TIMEOUT (come utente member)
   local kind=$1 id=$2 want=$3 to=$4
@@ -106,7 +108,14 @@ t_E2E_04() {
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   mass_create e4 "$FLAVOR_MEDIUM" "$n" 5
   info "VM create: $MASS_TOTAL, ACTIVE: $MASS_ACTIVE, ERROR: $MASS_ERR"
-  chk "tutte le $n VM ACTIVE" test "$MASS_ACTIVE" -eq "$n"
+  # FIX: le VM in ERROR non lasciavano traccia del motivo: si registra il fault di ognuna
+  if (( MASS_ACTIVE < n )); then
+    ev_run fault "fault delle VM non ACTIVE" bash -c "openstack server list -f value -c ID -c Name -c Status | awk '\$2 ~ /^$P-e4/ && \$3 != \"ACTIVE\"{print \$1}' | while read -r i; do openstack server show \"\$i\" -f value -c name -c status -c fault; done"
+  fi
+  # FIX: la capacita' di riferimento (E2E4_VMS) e' quella dell'hardware reale: in lab, con VM piccole,
+  # il risultato e' un'annotazione e non un FAIL (come gli altri confronti con l'hardware)
+  if [[ ${ENV_TYPE:-baremetal} == baremetal ]]; then chk "tutte le $n VM ACTIVE" test "$MASS_ACTIVE" -eq "$n"
+  else info "[lab, solo informativo] VM ACTIVE $MASS_ACTIVE su $n richieste (capacita' del lab)"; fi
   evc ceph_df "ceph df -f json"
   evc ceph_osd "ceph osd dump | grep -E 'nearfull_ratio|backfillfull_ratio|full_ratio'"
   nearfull=$(grep -Eo 'nearfull_ratio [0-9.]+' <<<"$LAST" | awk '{print $2}')
@@ -121,24 +130,39 @@ t_E2E_04() {
 
 reg E2E-05 L4 mut heavy
 t_E2E_05() {
-  local f max=${E2E5_MAX_VMS:-60} made rej err exp disk usable_gb
+  local f max=${E2E5_MAX_VMS:-60} made rej stuck err exp disk usable_gb
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   usable_gb=$(awk -v t="$EXP_USABLE_TB" 'BEGIN{printf "%d", t*1000}')
   for f in "$FLAVOR_TINY" "$FLAVOR_SMALL" "$FLAVOR_MEDIUM" "$FLAVOR_LARGE"; do
-    made=0; rej=""
+    made=0; rej=""; stuck=""
     disk=$(openstack flavor show "$f" -f value -c disk)
     exp=$(( disk > 0 ? usable_gb / disk : max ))
+    res_add massprefix "$P-lim-$f"
+    # FIX: "server create --wait" non ha timeout: una VM ferma in BUILD (es. nova-compute di un nodo giu')
+    # bloccava il collaudo, e il rifiuto registrato era solo "Error creating server: <nome>", senza fault.
+    # Ora: creazione senza --wait e attesa di ACTIVE per VM_BUILD_TIMEOUT secondi.
+    #  - errore del comando (quota, policy)       -> rifiuto esplicito "API"
+    #  - VM in ERROR con fault (es. No valid host) -> rifiuto esplicito "scheduler" (capacita' esaurita)
+    #  - VM ancora in BUILD allo scadere          -> NON e' un rifiuto: anomalia, controllo KO
     while (( made < max )); do
-      if ! openstack server create --wait --flavor "$f" --image "$FX_IMG" --network "$FX_NET" --key-name "$FX_KEY" --security-group "$FX_SG" "$P-lim-$f-$made" >"$RUN_DIR/lim.out" 2>&1; then
-        rej=$(tr '\n' ' ' <"$RUN_DIR/lim.out" | cut -c1-300); break
+      if ! openstack server create --flavor "$f" --image "$FX_IMG" --network "$FX_NET" --key-name "$FX_KEY" --security-group "$FX_SG" "$P-lim-$f-$made" >"$RUN_DIR/lim.out" 2>&1; then
+        rej="API: $(tr '\n' ' ' <"$RUN_DIR/lim.out" | cut -c1-300)"; break
+      fi
+      if ! wait_for "${VM_BUILD_TIMEOUT:-300}" 5 vm_build_done "lim-$f-$made"; then
+        stuck="$P-lim-$f-$made ancora in ${VM_ST:-BUILD} dopo ${VM_BUILD_TIMEOUT:-300} s"
+        openstack server show "$P-lim-$f-$made" -c status -c OS-EXT-SRV-ATTR:host -c fault -f yaml >>"$T_DIR/limiti.txt" 2>&1
+        break
+      fi
+      if [[ $VM_ST == ERROR ]]; then
+        rej="scheduler: $(openstack server show "$P-lim-$f-$made" -f value -c fault 2>/dev/null | tr '\n' ' ' | cut -c1-300)"; break
       fi
       made=$((made+1))
     done
-    echo "flavor=$f disco=${disk}GB create=$made attese_dal_disco=$exp rifiuto='${rej:-nessuno entro il tetto $max}'" >>"$T_DIR/limiti.txt"
+    echo "flavor=$f disco=${disk}GB create=$made attese_dal_disco=$exp rifiuto='${rej:-nessuno}' bloccata='${stuck:-no}'" >>"$T_DIR/limiti.txt"
     info "flavor $f: $made VM create (attese dal calcolo sul disco: $exp)"
     metric "max_vm_$f" "$made" ""
-    res_add massprefix "$P-lim-$f"
-    if [[ -n $rej ]]; then chk "[$f] richiesta oltre il limite rifiutata con errore esplicito" test -n "$rej"
+    if [[ -n $stuck ]]; then chk "[$f] ogni richiesta finisce ACTIVE o rifiutata entro ${VM_BUILD_TIMEOUT:-300} s ($stuck)" false
+    elif [[ -n $rej ]]; then chk "[$f] richiesta oltre il limite rifiutata con errore esplicito ($rej)" bash -c '[[ $1 == API:* ]] || grep -qiE "valid host|quota|insufficient|exceed" <<<"$1"' _ "$rej"
     else note "[$f] tetto di sicurezza E2E5_MAX_VMS=$max raggiunto senza rifiuto"; fi
     # FIX: la VM rifiutata ($P-lim-$f-$made) resta in ERROR e non e' una "VM esistente"
     err=$(openstack server list -f value -c Name -c Status | grep "$P-lim-$f-" | grep -v "^$P-lim-$f-$made " | grep -c ERROR)

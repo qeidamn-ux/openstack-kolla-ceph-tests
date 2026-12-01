@@ -184,16 +184,25 @@ t_OVN_11() {
   [[ -n ${EXT_NET_ID:-} ]] || t_OVN_10
   [[ -n ${EXT_NET_ID:-} ]] || return
   local fip fipid rid
+  # FIX: nessun passo era controllato: senza client esterno il test usciva senza esiti (ERROR "nessun
+  # controllo eseguito") anche con router, gateway, FIP e associazione riusciti
   evo router router create -f value -c id "$P-rext"; rid=$LAST; res_add router "$rid"
+  chk "router creato" last_rc0 || return
   evo gw router set --external-gateway "$EXT_NET_ID" "$rid"
+  chk "gateway esterno impostato sul router" last_rc0
   evo collega router add subnet "$rid" "$FX_SUB"
-  vm_ensure t1 --host "${NODES[0]}"
+  chk "subnet tenant collegata al router" last_rc0
+  vm_ensure t1 --host "${NODES[0]}" || { chk "VM t1 disponibile" false; return; }
   evo fip floating ip create -f value -c floating_ip_address -c id "$EXT_NET_ID"
   fip=$(awk 'NR==1{print $1}' <<<"$LAST"); fipid=$(awk 'NR==2{print $1}' <<<"$LAST"); res_add fip "$fipid"
+  chk "floating IP allocato (${fip:-?})" bash -c '[[ $1 =~ ^[0-9.]+$ ]]' _ "$fip" || return
   evo associa server add floating ip "$P-t1" "$fip"
+  chk "floating IP associato alla VM" last_rc0
+  evo verifica server show "$P-t1" -f value -c addresses
+  chk "il FIP compare negli indirizzi della VM" bash -c 'grep -qwF -- "$1" <<<"$2"' _ "$fip" "$LAST"
   if [[ -n $EXT_CLIENT_HOST ]]; then ev_run ping_fip "ping del FIP dal client" ssh "${SSH_OPTS[@]}" "$EXT_CLIENT_HOST" "ping -c 5 -W 2 $fip"
   elif [[ -z ${SELF:-} ]]; then ev ping_fip ping -c 5 -W 2 "$fip"
-  else info "FIP non verificato dal client (impostare EXT_CLIENT_HOST o eseguire dal bastion)"; return; fi
+  else info "raggiungibilita' del FIP dalla rete esterna non verificata (impostare EXT_CLIENT_HOST o eseguire dal bastion)"; return; fi
   chk "FIP raggiungibile dalla rete tenant" last_has ' 0% packet loss|[1-9] received'
 }
 
@@ -319,10 +328,15 @@ t_BLK_09() {
   [[ $HAVE_CINDER_BACKUP == yes ]] || { skip "cinder-backup non attivo (enable_cinder_backup)"; return; }
   [[ -n ${V1:-} ]] || t_BLK_02
   wait_for 60 3 bash -c "[[ \$(openstack volume show '$V1' -f value -c status) == available ]]"
-  evo backup volume backup create --force -f value -c id "$P-b1" "$V1"; b=$LAST; res_add backup "$b"
-  wait_for 600 5 bash -c "[[ \$(openstack volume backup show '$b' -f value -c status) == available ]]"
-  chk "backup available" test "$(openstack volume backup show "$b" -f value -c status)" == available
+  # FIX: il nome va con --name (posizionale c'e' solo il volume): la CLI rifiutava il comando e il test
+  # attendeva comunque 2 x 600 s. Ora si controlla l'esito della creazione prima di qualsiasi attesa.
+  evo backup volume backup create --force --name "$P-b1" -f value -c id "$V1"; b=$LAST
+  chk "richiesta di backup accettata" bash -c '[[ $1 == 0 && -n $2 ]]' _ "$LAST_RC" "$b" || return
+  res_add backup "$b"
+  wait_for 600 5 bash -c "[[ \$(openstack volume backup show '$b' -f value -c status) =~ ^(available|error)\$ ]]"
+  chk "backup available" test "$(openstack volume backup show "$b" -f value -c status)" == available || return
   evo ripristina volume backup restore "$b" "$P-vrest"
+  chk "richiesta di ripristino accettata" last_rc0 || return
   wait_for 600 5 bash -c "[[ \$(openstack volume show '$P-vrest' -f value -c status) == available ]]"
   res_add volume "$P-vrest"
   chk "volume ripristinato available" test "$(openstack volume show "$P-vrest" -f value -c status)" == available

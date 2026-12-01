@@ -105,6 +105,12 @@ GPU_POWER_REGEX='[0-9]+\.[0-9]+ W'  # limite di potenza atteso
 # Porte TCP che possono essere in ascolto sui nodi (SCR-01). Intervalli: 6800-7300.
 # 9998-9999 Skyline, 15868 Masakari API, 2224/3121 pacemaker, 8765 agente cephadm: da confermare al primo giro.
 ALLOWED_PORTS="22 80 443 2224 3121 3300 3306 4369 4444 4567 4568 5000 5672 6080 6641 6642 6789 6800-7300 8000 8004 8443 8774 8775 8776 8780 9090-9100 9283 9292 9311 9696 15672 25672 3000 9093 9094 9095 9926 9100 9980 9998 9999 15868 8765"
+# SCR-01: porte interne di Kolla ammesse SOLO se legate alla rete di management (nodo o VIP):
+# haproxy (1984 monitor, 9101 exporter, 61313), sshd dei container (8022, 8023), VNC di qemu (5900-5999),
+# proxysql admin 6032, redis 6379/26379, ovsdb 6640/6643/6644/16641, memcached 11211, libvirtd 16509
+MGMT_INTERNAL_PORTS="1984 5900-5999 6032 6379 6640 6643 6644 8022 8023 9101 11211 16509 16641 26379 61313"
+# SCR-01: porte ammesse sulle reti Ceph public/cluster (MON v1/v2, OSD/MGR, mgr 8765/7150)
+CEPH_NET_PORTS="3300 6789 6800-7300 8765"
 ALLOWED_IMAGE_REGEX='^(quay\.io/openstack\.kolla/.*:2025\.1|quay\.io/ceph/.*|quay\.io/prometheus/.*|docker\.io/grafana/.*|quay\.io/prometheus-community/.*)'
 ## DAVE - download.cirros-cloud.net: immagine di prova (con proxy, deve passare dal proxy)
 EGRESS_URLS="https://quay.io https://download.docker.com http://archive.ubuntu.com https://pypi.org https://opendev.org https://github.com https://download.cirros-cloud.net"
@@ -129,3 +135,5 @@ LBA_DATAPLANE=yes             # LBA-03: yes = le risposte HTTP dal VIP sono un c
 PREFLIGHT_IGNORE=""           # regex di nomi di container da non controllare (es. '^kolla_toolbox$')
 GATE_WAIT=300                 # attesa massima (s) prima di un test intrusivo o di uno scenario
 VM_BUILD_TIMEOUT=300          # attesa massima (s) perche' una VM di prova diventi ACTIVE
+CEPH_CMD_TIMEOUT=180          # attesa massima (s) di ogni comando Ceph (cephadm shell)
+OS_WAIT_TIMEOUT=900           # attesa massima (s) di ogni comando openstack con --wait (stack, LB, migrazioni...)

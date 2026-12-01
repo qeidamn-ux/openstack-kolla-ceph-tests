@@ -182,7 +182,19 @@ t_CEPH_12() {
     ! grep -qxFf <(printf '%s\n' "$before") <<<"$now"
   }
   if wait_for 300 10 ceph_node_restarted; then chk "demoni Ceph di $n riavviati da soli" true; metric "tempo_riavvio_demoni" "$WAITED" s
-  else chk "demoni Ceph di $n riavviati da soli entro 300 s" false; fi
+  else
+    chk "demoni Ceph di $n riavviati da soli entro 300 s" false
+    # FIX: prima il test si fermava qui e lasciava il nodo fuori da Ceph per i test successivi.
+    # Ora registra perche' le unita' systemd di cephadm non sono ripartite e prova a riavviarle.
+    local fsid; fsid=$(cx "ceph fsid" 2>/dev/null | tail -n1)
+    evn "$n" unita_ceph "systemctl list-units --all --no-legend 'ceph-*' ; echo '--- failed:'; systemctl --failed --no-legend 'ceph-*'"
+    evn "$n" journal_ceph "for u in \$(systemctl --failed --no-legend --plain 'ceph-*' | awk '{print \$1}'); do echo \"== \$u\"; systemctl show -p NRestarts,Result \"\$u\"; journalctl -u \"\$u\" --since '-10 min' --no-pager | tail -n 15; done"
+    if [[ -n $fsid ]]; then
+      evn "$n" ripristino "systemctl reset-failed 'ceph-$fsid@*'; systemctl start ceph-$fsid.target; sleep 20; systemctl is-active 'ceph-$fsid@*' | sort | uniq -c"
+      if wait_for 300 10 ceph_node_restarted; then info "demoni di $n ripartiti dopo reset-failed e avvio del target (intervento del collaudo, non automatico)"
+      else info "demoni di $n ancora giu' anche dopo il tentativo di ripristino: intervenire a mano prima di proseguire"; fi
+    fi
+  fi
   evn "$n" ceph_dopo "docker ps --filter name=ceph- --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}}'"
   evc stato_finale "ceph orch ps --hostname $n --refresh; ceph -s"
   if wait_ceph_ok 600; then chk "cluster di nuovo HEALTH_OK" true; else chk "cluster di nuovo HEALTH_OK" false; fi

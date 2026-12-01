@@ -352,19 +352,29 @@ t_RES_11() { manual "Riempire progressivamente i volumi di prova fino ai segnali
 
 reg RES-12 L5 intr
 t_RES_12() {
-  local T IF=${IF_CPUB:-${IFN_CPUB:-vlan40}}
+  local T IF=${IF_CPUB:-${IFN_CPUB:-vlan40}} osds o
   T=$(other_node "${SELF:-}")
   [[ $T != "${SELF:-}" ]] || { skip "serve un nodo diverso da quello del collaudo"; return; }
-  wait_ceph_ok 300 || note "partenza senza HEALTH_OK"
+  # FIX: partire da un cluster gia' degradato rende la prova senza senso (il nodo puo' risultare
+  # "isolato" perche' era gia' giu'): senza HEALTH_OK il test non parte e risulta ERROR
+  if ! wait_ceph_ok 300; then
+    evc stato_iniziale "ceph -s"
+    set_status ERROR "Ceph non in HEALTH_OK alla partenza: prova non eseguita"; return
+  fi
+  evc osd_del_nodo "ceph osd ls-tree $T"; osds=$(grep -E '^[0-9]+$' <<<"$LAST" | tr '\n' ' ')
   # ripristino automatico di sicurezza dopo 150 s (la gestione passa dalla VLAN 10, che resta attiva)
   evn "$T" arma_ripristino "nohup sh -c 'sleep 150; ip link set $IF up' >/dev/null 2>&1 &"
   evn "$T" link_down "ip link set $IF down"
   chk "interfaccia $IF portata down su $T" last_rc0
   sleep 50
-  evc stato "ceph -s; ceph osd tree down"
-  chk "il nodo $T risulta isolato (OSD/MON fuori)" last_has 'osds? down|mon.*out of quorum|1/3 mons down|HEALTH_WARN'
-  evc bench "rados bench -p volumes 10 write 2>&1 | tail -n 10"
-  chk "I/O continuo sugli altri due nodi" last_has 'Bandwidth|Average IOPS'
+  evc stato "ceph -s; ceph osd tree down; ceph quorum_status -f json-pretty | grep -A5 quorum_names"
+  # FIX: prima bastava un qualsiasi HEALTH_WARN; ora contano gli OSD e il MON proprio del nodo scelto
+  chk "OSD di $T individuati (${osds:-nessuno})" test -n "$osds"
+  for o in $osds; do chk "osd.$o di $T risulta down" last_has "osd\\.$o +down"; done
+  chk "il MON di $T e' fuori dal quorum" last_has "out of quorum:.*\\b$T\\b"
+  # FIX: "tail -n 10" tagliava le righe Bandwidth/Average IOPS (il bench riusciva ma risultava KO)
+  evc bench "rados bench -p volumes 10 write 2>&1 | grep -E 'Total writes made|Bandwidth|Average IOPS|Average Latency|error|Error'"
+  chk "I/O continuo sugli altri due nodi" bash -c '[[ $(awk "/Total writes made/{print \$NF}" <<<"$1") -gt 0 ]]' _ "$LAST"
   evn "$T" link_up "ip link set $IF up"
   chk "ripristino con up" last_rc0
   wait_ceph_ok 900; chk "Ceph torna HEALTH_OK" ceph_health_ok

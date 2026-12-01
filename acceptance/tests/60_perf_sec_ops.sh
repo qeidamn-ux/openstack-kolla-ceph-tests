@@ -155,13 +155,30 @@ t_PRF_10() {
 }
 
 # ------------------------------------------------------------------ SCR
-port_allowed() { local p=$1 a lo hi; for a in $ALLOWED_PORTS; do if [[ $a == *-* ]]; then lo=${a%-*}; hi=${a#*-}; (( p>=lo && p<=hi )) && return 0; else [[ $p == "$a" ]] && return 0; fi; done; return 1; }
+port_allowed() { local p=$1 list=${2:-$ALLOWED_PORTS} a lo hi; for a in $list; do if [[ $a == *-* ]]; then lo=${a%-*}; hi=${a#*-}; (( p>=lo && p<=hi )) && return 0; else [[ $p == "$a" ]] && return 0; fi; done; return 1; }
+# FIX: prima si guardava solo il numero di porta: servizi interni legati a loopback o alla sola rete di
+# management risultavano "non previsti". Ora conta l'indirizzo d'ascolto:
+#  - loopback (127.0.0.0/8, ::1, %lo)            -> ignorata
+#  - rete di management (nodo o VIP)              -> ALLOWED_PORTS + MGMT_INTERNAL_PORTS
+#  - reti Ceph (public e cluster)                 -> ALLOWED_PORTS + CEPH_NET_PORTS
+#  - tutte le interfacce (0.0.0.0, ::, *) o altre -> solo ALLOWED_PORTS
+scr01_classify() {  # stdin: righe "indirizzo:porta processo" -> righe "porta_non_prevista indirizzo processo"
+  local addr port proc
+  while read -r addr proc; do
+    port=${addr##*:}; addr=${addr%:*}; addr=${addr#[}; addr=${addr%]}
+    [[ $addr == 127.* || $addr == ::1 || $addr == *%lo ]] && continue
+    if [[ $addr == "$NET_MGMT".* || $addr == "$VIP" ]]; then port_allowed "$port" || port_allowed "$port" "$MGMT_INTERNAL_PORTS" || echo "$port $addr $proc"
+    elif [[ $addr == "$NET_CPUB".* || $addr == "$NET_CCLU".* ]]; then port_allowed "$port" || port_allowed "$port" "$CEPH_NET_PORTS" || echo "$port $addr $proc"
+    else port_allowed "$port" || echo "$port $addr $proc"; fi
+  done
+}
 reg SCR-01 L4 safe
 t_SCR_01() {
-  local n p bad=""
+  local n bad="" out
   for n in "${NODES[@]}"; do
-    evn "$n" ss "ss -H -tlnp | awk '{print \$4}' | sed 's/.*://' | sort -un"
-    for p in $LAST; do port_allowed "$p" || bad+="$n:$p "; done
+    evn "$n" ss "ss -H -tlnp | awk '{p=\$6; sub(/^users:\\(\\(\"/,\"\",p); sub(/\".*/,\"\",p); print \$4, p}' | sort -u"
+    out=$(scr01_classify <<<"$LAST" | sort -un | awk -v n="$n" '{printf "%s:%s(%s su %s) ", n, $1, $3, $2}')
+    bad+=$out
   done
   echo "porte non previste: ${bad:-nessuna}" >"$T_DIR/porte_non_previste.txt"; echo "$T_DIR/porte_non_previste.txt" >>"$T_DIR/files.lst"
   chk "solo porte previste dal capitolo 3 (${bad:-nessuna anomalia})" test -z "$bad"
@@ -214,7 +231,12 @@ t_SCR_06() {
   # l'isolamento ma solo che la VM non e' raggiungibile
   evm net2 openstack network create -f value -c id "$P-t-net2"; net2=$LAST; res_add network "$net2"
   evm sub2 openstack subnet create --network "$net2" --subnet-range 172.31.77.0/24 "$P-t-sub2" -f value -c id; sub2=$LAST; res_add subnet "$sub2"
-  evm vm2 openstack server create --wait --flavor "$FLAVOR_TINY" --image "$FX_IMG" --network "$net2" -f value -c id "$P-t-vm2"; vm2=$(tail -n1 <<<"$LAST")
+  # FIX: senza security group la VM prende il default del progetto, che blocca ICMP in ingresso: il
+  # controllo positivo falliva sempre. Con ICMP aperto il 100% di perdita dal progetto admin prova davvero
+  # l'isolamento di rete, non un filtro del security group.
+  evm sg2 openstack security group create -f value -c id "$P-t-sg2"; res_add sg "$LAST"
+  evm sg2_icmp openstack security group rule create --ingress --protocol icmp "$P-t-sg2"
+  evm vm2 openstack server create --wait --flavor "$FLAVOR_TINY" --image "$FX_IMG" --network "$net2" --security-group "$P-t-sg2" -f value -c id "$P-t-vm2"; vm2=$(tail -n1 <<<"$LAST")
   chk "VM del secondo progetto creata" last_rc0
   [[ -n $vm2 ]] && res_add server "$vm2"
   ip_b=$(openstack server show "$vm2" -f value -c addresses 2>/dev/null | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n1)
@@ -265,12 +287,18 @@ t_SCR_09() {
   chk "l'evento compare nei log di Keystone" test "$found" -eq 1
 }
 
+scr10_ok() { local x; for x in "$@"; do [[ $x =~ $ALLOWED_IMAGE_REGEX ]] && return 0; done; return 1; }
 reg SCR-10 L4 safe
 t_SCR_10() {
-  local n img bad=""
+  local n img names bad=""
   for n in "${NODES[@]}"; do
-    evn "$n" img "docker ps --format '{{.Image}}' | sort -u"
-    while read -r img; do [[ -z $img ]] && continue; [[ $img =~ $ALLOWED_IMAGE_REGEX ]] || bad+="$n:$img "; done <<<"$LAST"
+    # FIX: cephadm avvia i container per ID dell'immagine (es. af0c5903e901): l'ID si risolve nei suoi
+    # tag e digest, e l'immagine e' ammessa se almeno uno di questi rientra in ALLOWED_IMAGE_REGEX
+    evn "$n" img_tag "docker ps --format '{{.Image}}' | sort -u | while read -r i; do printf '%s ' \"\$i\"; docker image inspect -f '{{join .RepoTags \" \"}} {{join .RepoDigests \" \"}}' \"\$i\" 2>/dev/null; echo; done"
+    while read -r img names; do
+      [[ -z $img ]] && continue
+      scr10_ok "$img" $names || bad+="$n:$img "
+    done <<<"$LAST"
   done
   echo "immagini non previste: ${bad:-nessuna}" >"$T_DIR/immagini_non_previste.txt"; echo "$T_DIR/immagini_non_previste.txt" >>"$T_DIR/files.lst"
   chk "solo immagini quay.io/openstack.kolla:2025.1 e Ceph previste (${bad:-nessuna anomalia})" test -z "$bad"
@@ -287,10 +315,21 @@ t_OPS_01() {
 
 reg OPS-02 L4 mut
 t_OPS_02() {
+  local d
+  evk abilitato "grep -E '^[[:space:]]*enable_mariabackup[[:space:]]*:' $KOLLA_ETC/globals.yml || echo 'enable_mariabackup non impostato (default: no)'"
   EV_TIMEOUT=1800 evk backup "kolla-ansible mariadb-backup -i $MULTINODE --configdir $KOLLA_ETC 2>&1 | tail -n 30"
-  chk "backup terminato" last_rc0
-  evn "${NODES[0]}" files "docker run --rm -v mariadb_backup:/b alpine ls -l /b 2>/dev/null | tail -n 5 || ls -l \$(docker volume inspect mariadb_backup -f '{{.Mountpoint}}') | tail -n 5"
-  chk "file di backup presente" last_has 'mysqlbackup|\.gz|\.xbstream|\.qp'
+  chk "comando di backup terminato" last_rc0
+  # FIX: con il backup non abilitato il playbook salta tutti i task ed esce con 0: prima risultava
+  # "backup terminato". Ora serve almeno un task eseguito (ok/changed oltre al gather) nel PLAY RECAP.
+  chk "il playbook ha eseguito il backup (nel PLAY RECAP almeno un changed; se e' tutto skipped manca enable_mariabackup: yes)" bash -c 'grep -qE "changed=[1-9]" <<<"$1"' _ "$LAST"
+  # FIX: niente "docker run alpine" (serve internet per scaricarla): si legge il volume dal suo mountpoint
+  for d in "${CONTROLS[@]}"; do
+    # FIX: la 2025.1 scrive i backup in sottocartelle full-<data>-<n>/incr-...: si cercano i file reali
+    # (oltre 1 KiB, cosi' last_full_file non conta) in tutto il volume, qualunque sia la struttura
+    evn "$d" "files" "mp=\$(docker volume inspect mariadb_backup -f '{{.Mountpoint}}' 2>/dev/null) && [ -n \"\$mp\" ] && find \"\$mp\" -type f -size +1k -printf '%TY-%Tm-%Td %TH:%TM %s %P\\n' 2>&1 | sort | tail -n 5"
+    last_has '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' && break
+  done
+  chk "file di backup presente" last_has '^[0-9]{4}-[0-9]{2}-[0-9]{2} '
 }
 
 reg OPS-03 L4 man

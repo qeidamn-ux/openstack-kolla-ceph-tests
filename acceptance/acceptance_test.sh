@@ -117,6 +117,10 @@ setup_no_proxy
 IF_CPUB=${IF_CPUB:-$IFN_CPUB}
 : "${CIDR_CPUB:=$NET_CPUB.0/24}" "${CIDR_CCLU:=$NET_CCLU.0/24}"
 ## DAVE
+## DAVE - valori di riserva per un acceptance.conf creato prima di queste variabili
+: "${MGMT_INTERNAL_PORTS:=1984 5900-5999 6032 6379 6640 6643 6644 8022 8023 9101 11211 16509 16641 26379 61313}"
+: "${CEPH_NET_PORTS:=3300 6789 6800-7300 8765}"
+## DAVE
 [[ -n ${COMPUTES+x} ]] || COMPUTES=("${NODES[@]}")
 [[ -n ${CONTROLS+x} ]] || CONTROLS=("${NODES[@]}")
 [[ -n $ENV_OVR ]] && ENV_TYPE=$ENV_OVR
@@ -223,10 +227,10 @@ preflight() {
   log "collaudo v$VERSION - esecuzione $RUNID da $RUNNER_KIND - ambiente $ENV_TYPE"
 ## DAVE
   # il client openstack sta nel venv Kolla: se non e' nel PATH lo attivo da solo (e cosi' l'operatore non deve farlo)
-  if ! command -v openstack >/dev/null && [[ -r ${KOLLA_VENV:-/opt/kolla-venv}/bin/activate ]]; then
+  if ! type -P openstack >/dev/null && [[ -r ${KOLLA_VENV:-/opt/kolla-venv}/bin/activate ]]; then
     source "${KOLLA_VENV:-/opt/kolla-venv}/bin/activate" && log "client openstack non nel PATH: attivato il venv ${KOLLA_VENV:-/opt/kolla-venv}"
   fi
-  command -v openstack >/dev/null || die "comando 'openstack' non trovato: attivare il venv (source ${KOLLA_VENV:-/opt/kolla-venv}/bin/activate) e caricare l'openrc"
+  type -P openstack >/dev/null || die "comando 'openstack' non trovato: attivare il venv (source ${KOLLA_VENV:-/opt/kolla-venv}/bin/activate) e caricare l'openrc"
 ## DAVE
   for c in ssh python3 curl; do command -v $c >/dev/null || die "comando mancante: $c"; done
   if [[ -z ${OS_AUTH_URL:-} ]]; then

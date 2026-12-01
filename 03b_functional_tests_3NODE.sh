@@ -56,7 +56,8 @@ fi
 source "$DEPLOY_DIR/lib_topology.sh"
 VENV_PATH="/opt/kolla-venv"
 ## DAVE - con proxy: le chiamate al VIP/ai nodi (curl locale) restano dirette
-if [ -n "$(topo_proxy_url)" ]; then
+# FIX: topo_proxy_url esiste solo nelle versioni del deploy con il supporto proxy ("command not found")
+if declare -F topo_proxy_url >/dev/null && [ -n "$(topo_proxy_url)" ]; then
   export no_proxy="$(topo_no_proxy)" NO_PROXY="$(topo_no_proxy)"
 fi
 ## DAVE
@@ -125,7 +126,11 @@ sz=$(docker exec mariadb mysql -uroot -p"$DBPASS" -e "SHOW STATUS LIKE 'wsrep_cl
 [ "$sz" = "$N_CONTROL" ] && echo "  [OK] cluster_size=$sz" || echo "  [FAIL] cluster_size=$sz (atteso $N_CONTROL)"
 
 echo "--- RabbitMQ ---"
-docker exec rabbitmq rabbitmqctl cluster_status 2>/dev/null | grep -iA"$N_CONTROL" "running nodes" | head -$((N_CONTROL+1)) || echo "  [WARN] stato non leggibile"
+# FIX: la riga vuota dopo "Running Nodes" faceva vedere un nodo in meno; ora si contano i nodi
+rmq=$(docker exec rabbitmq rabbitmqctl cluster_status 2>/dev/null | awk 'tolower($0) ~ /running nodes/{f=1; next} f && /^$/ && n {f=0} f && /rabbit@/{print; n++}')
+echo "$rmq"
+nr=$(grep -c 'rabbit@' <<<"$rmq")
+[ "$nr" = "$N_CONTROL" ] && echo "  [OK] RabbitMQ: $nr nodi in esecuzione" || echo "  [FAIL] RabbitMQ: $nr nodi in esecuzione (attesi $N_CONTROL)"
 
 echo "--- servizi OpenStack (attesi: keystone glance nova neutron cinderv3 placement heat barbican) ---"
 openstack service list -f value -c Name 2>/dev/null | sort | tr '\n' ' '; echo
@@ -237,6 +242,13 @@ openstack security group rule list default -f value 2>/dev/null | grep -qi "icmp
 NETID=$(openstack network show "$TEST_NET_NAME" -f value -c id)
 
 # VM BERSAGLIO: si limita a esistere e rispondere ai ping
+# FIX: una os-target rimasta da un'esecuzione precedente (es. SHUTOFF dopo uno spegnimento del lab)
+# veniva riusata: "VM bersaglio non ACTIVE" e niente ping. Se non e' ACTIVE si elimina e si ricrea.
+st0=$(openstack server show os-target -f value -c status 2>/dev/null || echo "")
+if [ -n "$st0" ] && [ "$st0" != "ACTIVE" ]; then
+  echo "  [INFO] os-target esistente in stato $st0: la ricreo"
+  openstack server delete --wait os-target >/dev/null 2>&1 || true
+fi
 openstack server show os-target >/dev/null 2>&1 || \
   openstack server create --image cirros --flavor m1.tiny --nic net-id="$NETID" --key-name os-key os-target >/dev/null
 for i in $(seq 1 40); do

@@ -169,6 +169,24 @@ wait_for() {
   WAITED=$((SECONDS - t0)); return 0
 }
 
+## DAVE
+# FIX: le opzioni --wait del client openstack (server create/migrate/resize, stack, load balancer, delete)
+# non hanno un limite: una risorsa ferma in BUILD o PENDING bloccava l'intero collaudo. Ogni chiamata con
+# --wait passa da timeout (OS_WAIT_TIMEOUT, default 900 s): allo scadere il comando esce con codice 124.
+# type -P trova il client vero; la funzione vale anche dentro as_member/evm e, con export -f, nei bash -c.
+openstack() {
+  local a rc
+  for a in "$@"; do
+    if [[ $a == --wait ]]; then
+      timeout "${OS_WAIT_TIMEOUT:-900}" "$(type -P openstack)" "$@"; rc=$?
+      (( rc == 124 )) && echo "openstack: nessuna risposta entro ${OS_WAIT_TIMEOUT:-900} s (--wait interrotto)" >&2
+      return $rc
+    fi
+  done
+  command openstack "$@"
+}
+export -f openstack
+## DAVE
 # ---------------------------------------------------------------- accesso ai nodi
 # password di MariaDB: letta una volta sola dal nodo di deploy (passwords.yml esiste solo li');
 # nei comandi si scrive @@DBPASS@@: viene sostituita solo all'esecuzione e non finisce nelle evidenze
@@ -219,9 +237,12 @@ node_alive() { ssh "${SSH_OPTS[@]}" -o ConnectTimeout=4 "$SSH_USER@$1" true 2>/d
 
 # ceph: usa il client locale se funziona, altrimenti cephadm shell sul nodo CEPH_HOST
 cx() {
-  if [[ $CEPH_MODE == local ]]; then bash -c "set -o pipefail; $*"
+  # FIX: senza limite un MON che non risponde (o cephadm shell bloccato) fermava il collaudo:
+  # ogni comando Ceph ha CEPH_CMD_TIMEOUT secondi (default 180), poi esce con codice 124
+  local t=${CEPH_CMD_TIMEOUT:-180}
+  if [[ $CEPH_MODE == local ]]; then timeout "$t" bash -c "set -o pipefail; $*"
   # FIX: lo stderr del comando (errori di rbd/rados) resta visibile; si scarta solo quello di cephadm
-  else nx "$CEPH_HOST" "cephadm shell -- bash -c $(printf '%q' "set -o pipefail; { $*; } 2>&1") 2>/dev/null"; fi
+  else nx "$CEPH_HOST" "timeout $t cephadm shell -- bash -c $(printf '%q' "set -o pipefail; { $*; } 2>&1") 2>/dev/null"; fi
 }
 
 # ---------------------------------------------------------------- BMC / IPMI
