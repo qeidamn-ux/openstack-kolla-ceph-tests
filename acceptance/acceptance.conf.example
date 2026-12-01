@@ -122,6 +122,8 @@ BACKUP_DEST=""                # es. utente@host:/percorso/ fuori dai nodi; se vu
 # --- parametri di carico -----------------------------------------------------
 E2E4_VMS=15
 E2E5_MAX_VMS=60               # tetto di sicurezza per flavor in E2E-05
+E2E5_MAX_VMS_LAB=10           # in ENV_TYPE=lab: tetto per flavor in E2E-05 (i nodi sono VM con poca RAM)
+E2E5_MIN_FREE_MB=3072         # in ENV_TYPE=lab: E2E-05 si ferma se un compute scende sotto questa memoria disponibile
 PRF8_VMS=20
 
 # Quote: il collaudo porta a illimitate le quote del progetto dell'openrc e le ripristina alla fine

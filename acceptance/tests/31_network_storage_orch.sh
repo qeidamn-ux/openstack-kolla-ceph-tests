@@ -78,8 +78,11 @@ reg OVN-06 L3 mut
 t_OVN_06() {
   local a=${NODES[0]} b=${NODES[1]} ipb loss
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
-  vm_ensure ea --host "$a"; vm_ensure eb --host "$b"
-  vm_wait_ssh ea 240
+  # FIX: l'esito di creazione e accesso non era controllato: con una VM non ACTIVE (o senza host/IP) il ping
+  # non partiva affatto (vm_exec rc 3) e il controllo riportava "perdita ?%" senza dire il perche'
+  vm_ensure ea --host "$a" || { chk "VM ea su $a ACTIVE ($LAST)" false; return; }
+  vm_ensure eb --host "$b" || { chk "VM eb su $b ACTIVE ($LAST)" false; return; }
+  vm_wait_ssh ea 240 || { chk "VM ea raggiungibile in ssh dal namespace metadata entro 240 s" false; return; }
   ipb=$(vm_ip eb)
   # FIX: subito dopo un reconfigure (OVN-12) i primi pacchetti si perdono mentre ARP e flussi OVN si
   # ripopolano: si attende la prima risposta (fino a 30 s) e solo dopo si misura la perdita
@@ -210,9 +213,18 @@ t_OVN_11() {
 }
 
 reg OVN-12 L3 intr heavy
+ovn12_state() { { hc_gate; hc_rabbit_queues; } | grep '^KO|'; return 0; }
+ovn12_ready() { [[ -z $(ovn12_state) ]]; }
 t_OVN_12() {
   do_reconfigure
   chk "kolla-ansible reconfigure senza errori" test "${RECONF_RC:-1}" -eq 0
+  # FIX: il reconfigure completo riavvia RabbitMQ e i servizi OpenStack; le VM create subito dopo finivano in
+  # ERROR (MessagingTimeout). Si attende che servizi, Ceph e code RabbitMQ siano di nuovo pronti.
+  if ! wait_for "${GATE_WAIT:-300}" 15 ovn12_ready; then
+    ev_run dopo_reconfigure "controlli non superati dopo il reconfigure" ovn12_state
+    chk "servizi di nuovo pronti entro ${GATE_WAIT:-300} s dal reconfigure" false; return
+  fi
+  info "servizi pronti ${WAITED:-0} s dopo il reconfigure"
   t_OVN_02
   t_OVN_06
 }

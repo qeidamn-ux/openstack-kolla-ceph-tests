@@ -135,9 +135,26 @@ t_E2E_04() {
 }
 
 reg E2E-05 L4 mut heavy
+# compute con meno di E2E5_MIN_FREE_MB di MemAvailable: stampa "nodo (N MB)" per ciascuno, niente se tutto ok
+e2e5_low_mem() {
+  local n m
+  for n in "${COMPUTES[@]}"; do
+    m=$(nx "$n" "awk '/^MemAvailable:/{print int(\$2/1024)}' /proc/meminfo" 2>/dev/null)
+    [[ $m =~ ^[0-9]+$ ]] && (( m < ${E2E5_MIN_FREE_MB:-3072} )) && printf '%s (%s MB) ' "$n" "$m"
+  done
+  return 0
+}
 t_E2E_05() {
-  local f max=${E2E5_MAX_VMS:-60} made rej stuck err exp disk usable_gb
+  local f max=${E2E5_MAX_VMS:-60} made rej stuck err exp disk usable_gb low
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
+  # FIX: in laboratorio i compute sono VM con poca RAM che ospitano anche controller e Ceph; Nova assegna
+  # piu' RAM di quella fisica (ram_allocation_ratio) e riempire i nodi portava all'OOM (1 dicembre: uccisi
+  # RabbitMQ e l'avvio dell'OSD su node01). In lab: tetto E2E5_MAX_VMS_LAB e arresto quando un compute
+  # scende sotto E2E5_MIN_FREE_MB di memoria disponibile. Su bare metal il test resta invariato.
+  if [[ ${ENV_TYPE:-baremetal} == lab ]]; then
+    max=${E2E5_MAX_VMS_LAB:-10}
+    info "[lab] al massimo $max VM per flavor; arresto se un compute scende sotto ${E2E5_MIN_FREE_MB:-3072} MB disponibili"
+  fi
   usable_gb=$(awk -v t="$EXP_USABLE_TB" 'BEGIN{printf "%d", t*1000}')
   for f in "$FLAVOR_TINY" "$FLAVOR_SMALL" "$FLAVOR_MEDIUM" "$FLAVOR_LARGE"; do
     made=0; rej=""; stuck=""
@@ -150,7 +167,9 @@ t_E2E_05() {
     #  - errore del comando (quota, policy)       -> rifiuto esplicito "API"
     #  - VM in ERROR con fault (es. No valid host) -> rifiuto esplicito "scheduler" (capacita' esaurita)
     #  - VM ancora in BUILD allo scadere          -> NON e' un rifiuto: anomalia, controllo KO
+    low=""
     while (( made < max )); do
+      if [[ ${ENV_TYPE:-baremetal} == lab ]] && low=$(e2e5_low_mem) && [[ -n $low ]]; then break; fi
       if ! openstack server create --flavor "$f" --image "$FX_IMG" --network "$FX_NET" --key-name "$FX_KEY" --security-group "$FX_SG" "$P-lim-$f-$made" >"$RUN_DIR/lim.out" 2>&1; then
         rej="API: $(tr '\n' ' ' <"$RUN_DIR/lim.out" | cut -c1-300)"; break
       fi
@@ -164,12 +183,13 @@ t_E2E_05() {
       fi
       made=$((made+1))
     done
-    echo "flavor=$f disco=${disk}GB create=$made attese_dal_disco=$exp rifiuto='${rej:-nessuno}' bloccata='${stuck:-no}'" >>"$T_DIR/limiti.txt"
+    echo "flavor=$f disco=${disk}GB create=$made attese_dal_disco=$exp rifiuto='${rej:-nessuno}' bloccata='${stuck:-no}' memoria_bassa='${low:-no}'" >>"$T_DIR/limiti.txt"
     info "flavor $f: $made VM create (attese dal calcolo sul disco: $exp)"
     metric "max_vm_$f" "$made" ""
-    if [[ -n $stuck ]]; then chk "[$f] ogni richiesta finisce ACTIVE o rifiutata entro ${VM_BUILD_TIMEOUT:-300} s ($stuck)" false
+    if [[ -n $low ]]; then note "[$f] fermato dopo $made VM: memoria disponibile sotto soglia su $low (limite del laboratorio, non della piattaforma)"
+    elif [[ -n $stuck ]]; then chk "[$f] ogni richiesta finisce ACTIVE o rifiutata entro ${VM_BUILD_TIMEOUT:-300} s ($stuck)" false
     elif [[ -n $rej ]]; then chk "[$f] richiesta oltre il limite rifiutata con errore esplicito ($rej)" bash -c '[[ $1 == API:* ]] || grep -qiE "valid host|quota|insufficient|exceed" <<<"$1"' _ "$rej"
-    else note "[$f] tetto di sicurezza E2E5_MAX_VMS=$max raggiunto senza rifiuto"; fi
+    else note "[$f] tetto di sicurezza di $max VM raggiunto senza rifiuto"; fi
     # FIX: la VM rifiutata ($P-lim-$f-$made) resta in ERROR e non e' una "VM esistente"
     err=$(openstack server list -f value -c Name -c Status | grep "$P-lim-$f-" | grep -v "^$P-lim-$f-$made " | grep -c ERROR)
     chk "[$f] le VM esistenti restano ACTIVE" test "$err" -eq 0
