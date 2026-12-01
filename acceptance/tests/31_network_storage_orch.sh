@@ -19,10 +19,12 @@
 # riconfigurazione condivisa tra OVN-12 e OPS-01 (si esegue una sola volta per run)
 do_reconfigure() {
   if [[ -s $RUN_DIR/reconfigure.log ]]; then
-    info "riconfigurazione gia' eseguita in questa sessione (vedere reconfigure.log)"; cp "$RUN_DIR/reconfigure.log" "$T_DIR/${T_ID}_reconfigure_log.txt"; RECONF_RC=$(cat "$RUN_DIR/reconfigure.rc"); return 0
+    info "riconfigurazione gia' eseguita in questa sessione (vedere reconfigure.log)"; cp "$RUN_DIR/reconfigure.log" "$T_DIR/${T_ID}_reconfigure_log.txt"; RECONF_RC=$(cat "$RUN_DIR/reconfigure.rc")
+    LAST=$(cat "$RUN_DIR/reconfigure.log"); return 0   # FIX: i controlli successivi leggono il log giusto
   fi
+  # FIX: con pipefail (nx_raw) LAST_RC e' il codice di kolla-ansible, non di tail
   evk reconfigure "kolla-ansible reconfigure -i $MULTINODE --configdir $KOLLA_ETC 2>&1 | tail -n 60"
-  RECONF_RC=${PIPESTATUS[0]:-$LAST_RC}
+  RECONF_RC=$LAST_RC
   printf '%s\n' "$LAST" >"$RUN_DIR/reconfigure.log"; echo "$LAST_RC" >"$RUN_DIR/reconfigure.rc"
 }
 
@@ -278,18 +280,19 @@ reg BLK-08 L3 mut
 t_BLK_08() {
   local a=${NODES[0]} b=${NODES[1]} c=${NODES[2]:-${NODES[1]}} ip loss v
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
-  vm_up bm1 --host "$a"; vm_up obs --host "$b"
+  vm_up bm1 --host "$a"; vm_up obs_blk08 --host "$b"
   evo vol volume create --size 1 -f value -c id "$P-vm"; v=$LAST; res_add volume "$v"
   wait_for 60 3 bash -c "[[ \$(openstack volume show '$v' -f value -c status) == available ]]"
   evo attach server add volume "$P-bm1" "$v"; sleep 5
-  vm_wait_ssh bm1 240; vm_wait_ssh obs 240; ip=$(vm_ip bm1)
-  obs_ping_start obs "$ip" 70; sleep 5
+  vm_wait_ssh bm1 240; vm_wait_ssh obs_blk08 240; ip=$(vm_ip bm1)
+  obs_ping_start obs_blk08 "$ip" 70; sleep 5
   evo migra server migrate --live-migration --host "$c" --wait "$P-bm1"
   chk "live migration con volume riuscita" last_rc0
   chk "la VM e' su $c" test "$(vm_host bm1)" == "$c"
   evo volume_stato volume show "$v" -f value -c status
   chk "il volume resta collegato (in-use)" test "$LAST" == in-use
-  sleep 65; loss=$(obs_ping_loss obs); metric "perdita_ping" "${loss:-?}" "%"
+  sleep 65; loss=$(obs_ping_loss obs_blk08); metric "perdita_ping" "${loss:-?}" "%"
+  vm_down obs_blk08
 }
 
 reg BLK-09 L3 mut backup
@@ -382,9 +385,16 @@ resources:
   subnet: {type: OS::Neutron::Subnet, properties: {network: {get_resource: net}, cidr: "300.0.0.0/24", name: $P-ksub}}
 EOF
   evo crea stack create --wait -t "$RUN_DIR/stack-ko.yaml" "$P-sko"; res_add stack "$P-sko"
-  evo stato stack show "$P-sko" -f value -c stack_status
-  chk "stack in errore (CREATE_FAILED)" test "$LAST" == CREATE_FAILED
-  evo cancella stack delete -y --wait "$P-sko"
+  # FIX: Heat puo' rifiutare il CIDR gia' in validazione (HTTP 400): lo stack non nasce e prima
+  # "stack show" vuoto dava FAIL. Entrambi i casi sono un errore gestito correttamente.
+  if openstack stack show "$P-sko" -f value -c id >/dev/null 2>&1; then
+    evo stato stack show "$P-sko" -f value -c stack_status
+    chk "stack in errore (CREATE_FAILED)" test "$LAST" == CREATE_FAILED
+    evo cancella stack delete -y --wait "$P-sko"
+  else
+    LAST="$LAST_ERR"
+    chk "template rifiutato in validazione con un errore esplicito" last_has '[Ii]nvalid|ERROR|[Ee]rror|400|[Bb]ad [Rr]equest'
+  fi
   evo reti network list -f value -c Name
   chk "nessuna risorsa orfana dopo la cancellazione" last_not "$P-knet"
 }
@@ -467,7 +477,7 @@ Atteso: operazioni completate senza errori. Allegare gli screenshot e registrare
 reg UI-03 L3 safe
 t_UI_03() {
   local code
-  if ! nx "$KOLLA_HOST" "grep -Eq '^enable_skyline: *\"yes\"' /etc/kolla/globals.yml" 2>/dev/null; then skip "Skyline non abilitato (enable_skyline) nel deploy"; return; fi
+  if ! nx "$KOLLA_HOST" "grep -Eq '^enable_skyline: *[\"]?yes[\"]?' /etc/kolla/globals.yml" 2>/dev/null; then skip "Skyline non abilitato (enable_skyline) nel deploy"; return; fi
   evn "$KOLLA_HOST" container_skyline 'docker ps --format "{{.Names}} {{.Status}}" | grep -i skyline'
   chk "container Skyline attivo sul nodo $KOLLA_HOST" last_has 'skyline'
   ev_run console "curl -sI http://$VIP:9999/" curl -sI -m 15 "http://$VIP:9999/"
@@ -577,7 +587,12 @@ t_LBA_03() {
   note "risposte HTTP dal VIP (informativo, non bloccante): $(grep -c . <<<"$names")"
   # DAVE: libera subito le VM di prova: restare vive fino alla cleanup finale
   # puo' far fallire la creazione dell'osservatore MSK-03 sullo stesso compute.
-  vm_down w1; vm_down w2
+  # FIX: LBA-05 interroga il VIP via FIP dal client esterno: se deve farlo, i backend servono ancora
+  if declare -F selected >/dev/null && selected LBA-05 && [[ -n ${EXT_CLIENT_HOST:-} ]]; then
+    note "w1/w2 mantenute per LBA-05 (le libera LBA-05)"
+  else
+    vm_down w1; vm_down w2
+  fi
 }
 
 reg LBA-04 L3 mut octavia
@@ -623,4 +638,5 @@ t_LBA_05() {
   else
     note "EXT_CLIENT_HOST non impostato: FIP creata e associata ma non verificata dal client esterno"
   fi
+  vm_down w1; vm_down w2
 }

@@ -303,7 +303,8 @@ t_OPS_05() {
   evo srv compute service list; chk "servizi compute elencati" last_rc0
   evo agt network agent list; chk "agenti di rete elencati" last_rc0
   evo vol volume service list; chk "servizi volume elencati" last_rc0
-  api_ports_ok >"$T_DIR/porte.txt"; chk "porte API sul VIP" last_rc0
+  # FIX: last_rc0 leggeva il codice di "volume service list", non di api_ports_ok
+  ev_run porte "porte API sul VIP" api_ports_ok; chk "porte API sul VIP" last_rc0
 }
 
 reg OPS-06 L4 safe

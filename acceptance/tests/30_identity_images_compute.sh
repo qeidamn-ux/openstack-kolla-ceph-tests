@@ -105,8 +105,9 @@ t_IAM_05() {
   local i id n=0 netid subid
   fx_all || { set_status ERROR "fixture non disponibili: $LAST"; return; }
   fx_member || { set_status ERROR "progetto di prova non creabile"; return; }
-##DAVE  evo quota quota set --instances 2 "$MEMBER_PRJ"
-  evo quota set --user $MEMBER --project $PRJ --instances 2
+  # FIX: $MEMBER/$PRJ non esistevano e "quota set" non ha --user: la quota non veniva mai impostata
+  evo quota quota set --instances 2 "$MEMBER_PRJ"
+  chk "quota di 2 istanze impostata sul progetto di prova" last_rc0
   evm rete openstack network create "$P-mnet" -f value -c id; netid=$LAST; res_add network "$netid"
   evm subnet openstack subnet create --network "$netid" --subnet-range 10.78.0.0/24 "$P-msub" -f value -c id; res_add subnet "$LAST"
   for i in 1 2 3; do
@@ -114,9 +115,9 @@ t_IAM_05() {
     if last_rc0; then id=$(tail -n1 <<<"$LAST"); res_add server "$id"; n=$((n+1)); fi
   done
   chk "le prime due VM sono accettate (accettate: $n)" test "$n" -eq 2
-  chk "la terza VM e' rifiutata per quota" last_has '[Qq]uota'
-##DAVE  evo ripristina_quota quota set --instances 10 "$MEMBER_PRJ"
-  evo ripristina_quota quota set --user $MEMBER --project $PRJ --instances -1
+  # FIX: l'errore di quota arriva su stderr (LAST_ERR), non su stdout
+  chk "la terza VM e' rifiutata per quota" bash -c "grep -Eqi 'quota' <<<\"\$1\"" _ "$LAST_ERR"
+  evo ripristina_quota quota set --instances 10 "$MEMBER_PRJ"
 }
 
 reg IAM-06 L3 mut
@@ -317,17 +318,19 @@ t_CMP_10() {
   [[ ${#NODES[@]} -ge 3 ]] || { skip "servono almeno 3 nodi"; return; }
   a=${NODES[0]}; b=${NODES[1]}; c=${NODES[2]}
   vm_up lm --host "$a" || { chk "creazione VM lm" false; return; }
-  vm_up obs --host "$b" || { chk "creazione VM osservatrice" false; return; }
-  vm_wait_ssh obs 240; vm_wait_ssh lm 240
+  vm_up obs_cmp10 --host "$b" || { chk "creazione VM osservatrice" false; return; }
+  vm_wait_ssh obs_cmp10 240; vm_wait_ssh lm 240
   ip=$(vm_ip lm)
-  obs_ping_start obs "$ip" 70; sleep 5
+  obs_ping_start obs_cmp10 "$ip" 70; sleep 5
   evo migrazione server migrate --live-migration --host "$c" --wait "$P-lm"
   chk "migrazione completata" last_rc0
   chk "la VM e' ACTIVE su $c" test "$(vm_status lm)|$(vm_host lm)" == "ACTIVE|$c"
   sleep 70
-  loss=$(obs_ping_loss obs)
+  loss=$(obs_ping_loss obs_cmp10)
   metric "perdita_ping_migrazione" "${loss:-?}" "%"
   chk "interruzione minima (perdita <= 5%)" num_le "${loss:-100}" 5
+  # FIX: ogni test ha il proprio osservatore; lo si libera subito per non occupare il compute
+  vm_down obs_cmp10
 }
 
 reg CMP-11 L3 mut
@@ -350,7 +353,11 @@ t_CMP_12() {
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   mass_create fill "$FLAVOR_LARGE" 400 10
   info "VM ACTIVE: $MASS_ACTIVE; in ERROR: $MASS_ERR"
-  chk "il rifiuto avviene a risorse finite (almeno una VM in ERROR NoValidHost)" test "${MASS_ERR:-0}" -gt 0
+  chk "il rifiuto avviene a risorse finite (almeno una VM in ERROR)" test "${MASS_ERR:-0}" -gt 0
+  # FIX: prima un rifiuto per quota contava come "risorse finite": ora serve il fault NoValidHost
+  ev_run fault "fault delle VM in ERROR" bash -c "for s in \$(openstack server list --name '^$P-fill' --status ERROR -f value -c ID); do openstack server show \$s -f value -c fault; done"
+  chk "fault NoValidHost (risorse esaurite, non quota)" last_has 'No valid host|NoValidHost'
+
   evo hypervisor hypervisor list --long -f json
   for n in "${NODES[@]}"; do
     tot=$(pyj "[x['Memory MB'] for x in d if x['Hypervisor Hostname'].split('.')[0]=='$n'][0]")

@@ -92,13 +92,15 @@ t_MSK_03() {
   local a=${COMPUTES[0]} b=${COMPUTES[1]} ip loss migra_rc obs_host
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   msk_vm m3 "$a" || { chk "creazione VM m3" false; return; }
-  vm_up obs --host "$b" || { chk "creazione VM osservatrice" false; return; }
-  obs_host=$(vm_host obs)
+  # FIX: prima il nome "obs" era gia' usato da CMP-10/BLK-08: server show andava in errore
+  # ("More than one Server") e l'osservatore risultava "non schedulato"
+  vm_up obs_msk03 --host "$b" || { chk "creazione VM osservatrice" false; return; }
+  obs_host=$(vm_host obs_msk03)
   [[ -n $obs_host && $obs_host != none ]] || { chk "osservatore schedulato" false; return; }
-  vm_wait_ssh m3 240; vm_wait_ssh obs 240
+  vm_wait_ssh m3 240; vm_wait_ssh obs_msk03 240
   ip=$(vm_ip m3)
   evo disabilita compute service set --disable --disable-reason "collaudo MSK-03" "$a" nova-compute
-  obs_ping_start obs "$ip" 60; sleep 3
+  obs_ping_start obs_msk03 "$ip" 60; sleep 3
   evo migra server migrate --live-migration --wait "$P-m3"; migra_rc=$LAST_RC
   evo riabilita compute service set --enable "$a" nova-compute
   # DAVE: LAST_RC dopo 'riabilita' non era piu' quello della migrazione.
@@ -107,7 +109,7 @@ t_MSK_03() {
   chk "VM ACTIVE" test "$(vm_status m3)" == ACTIVE
   sleep 60
   # DAVE: conserva l'evidenza del ping anche quando la perdita non viene misurata.
-  ev_run ping "perdita di pacchetti misurata dall'osservatore" obs_ping_loss obs
+  ev_run ping "perdita di pacchetti misurata dall'osservatore" obs_ping_loss obs_msk03
   loss=$LAST
   metric "perdita_ping" "${loss:-?}" "%"
   chk "perdita di pacchetti contenuta (<=10%)" num_le "${loss:-100}" 10
@@ -147,27 +149,44 @@ t_MSK_05() {
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   msk_vm c5 "$a"; vm_wait_ssh c5 240
   inst=$(openstack server show "$P-c5" -f value -c OS-EXT-SRV-ATTR:instance_name)
-  n0=$(openstack notification list -f value -c notification_uuid 2>/dev/null | wc -l)
+  # FIX: si conta solo cio' che succede DOPO il guasto. Prima n0 non era usato (bastava una vecchia
+  # notifica VM) e lo stato ACTIVE/Running poteva essere letto prima che Nova vedesse il destroy.
+  local nvm0; nvm0=$(msk_vm_notif_count)
   evn "$a" virsh_destroy "docker exec nova_libvirt virsh destroy $inst"
   chk "dominio terminato" last_rc0
-  if wait_for 420 5 bash -c "[[ \$(openstack server show '$P-c5' -f value -c status) == ACTIVE ]] && openstack server show '$P-c5' -f value -c power_state | grep -qi running"; then
-    chk "la VM torna ACTIVE (tempo ${WAITED}s)" true; metric "recupero_vm" "$WAITED" s
+  if wait_for 180 5 msk_new_vm_notif "$nvm0"; then
+    chk "nuova notifica VM dall'instancemonitor (${WAITED}s; prima $nvm0)" true
   else
-    chk "la VM torna ACTIVE entro 420 s" false
+    chk "nuova notifica VM dall'instancemonitor entro 180 s (prima $nvm0)" false
+  fi
+  # il dominio dopo il destroy e' "shut off": tornare "running" richiede un riavvio vero
+  if wait_for 420 5 msk_vm_back c5 "$inst"; then
+    chk "la VM torna ACTIVE con il dominio libvirt in esecuzione (tempo ${WAITED}s)" true; metric "recupero_vm" "$WAITED" s
+  else
+    chk "la VM torna ACTIVE con il dominio in esecuzione entro 420 s" false
   fi
   evo notifiche notification list -f json
-  chk "notifica generata dall'instancemonitor" test "$(pyj "len([x for x in d if x.get('type')=='VM'])")" -ge 1
+}
+msk_vm_notif_count() { openstack notification list -f json 2>/dev/null | python3 -c 'import json,sys
+print(len([x for x in json.load(sys.stdin) if x.get("type")=="VM"]))' 2>/dev/null || echo 0; }
+msk_new_vm_notif() { (( $(msk_vm_notif_count) > $1 )); }
+msk_vm_back() {   # msk_vm_back NOME ISTANZA_LIBVIRT
+  local h; [[ $(vm_status "$1") == ACTIVE ]] || return 1
+  h=$(vm_host "$1"); [[ -n $h && $h != none ]] || return 1
+  nx "$h" "docker exec nova_libvirt virsh domstate $2" 2>/dev/null | grep -qx running
 }
 
 reg MSK-06 L3 intr
 # nel deploy non c'e' il processmonitor: un processo morto lo riporta su la politica di restart di Docker
-msk_restarted() { [[ $(nx "$1" "docker inspect -f '{{.RestartCount}} {{.State.Running}}' nova_compute") == "$(( $2 + 1 )) true" ]]; }
+msk_restarted() { local c r; read -r c r < <(nx "$1" "docker inspect -f '{{.RestartCount}} {{.State.Running}}' nova_compute"); [[ ${c:-0} -gt $2 && $r == true ]]; }
 t_MSK_06() {
   msk_ready || return
   local a=${COMPUTES[0]} rc0
   rc0=$(nx "$a" "docker inspect -f '{{.RestartCount}}' nova_compute")
-  evn "$a" kill_compute "docker kill nova_compute"
-  chk "container nova_compute terminato (SIGKILL)" last_rc0
+  # FIX: Docker tratta "docker kill" come un arresto manuale e non applica la restart policy;
+  # un crash vero si simula con SIGKILL al processo principale del container
+  evn "$a" kill_compute "kill -9 \$(docker inspect -f '{{.State.Pid}}' nova_compute)"
+  chk "processo principale di nova_compute terminato (SIGKILL)" last_rc0
   if wait_for 240 5 msk_restarted "$a" "${rc0:-0}"; then
     chk "nova_compute riavviato da Docker (${WAITED}s)" true; metric "riavvio_processo" "$WAITED" s
   else

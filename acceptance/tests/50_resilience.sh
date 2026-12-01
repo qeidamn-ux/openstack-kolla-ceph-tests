@@ -71,6 +71,8 @@ for _i in CEPH-11 HA-07 HA-08 RES-02 MSK-07 MSK-08 MSK-10 MSK-11 MSK-12 CMP-13 R
 done
 unset _i
 
+sc_ping_once() { vm_ping_from_ns "$1" "$2" "$FX_NETID" -c 1 -W 1 2>/dev/null | grep -q ' 1 received'; }
+
 # ---- guasto di un nodo
 sc_node_down() {
   scn_need_power || return
@@ -132,7 +134,9 @@ sc_node_down() {
   use_test MSK-08
   if [[ -n ${tact:-} ]]; then
     S=$(vm_host n1)
-    if wait_for 300 3 bash -c "$(declare -f nx vm_ping_from_ns); SSH_OPTS=(${SSH_OPTS[*]}); SSH_USER=$SSH_USER; SELF=${SELF:-}; P=$P; FX_NETID=$FX_NETID; vm_ping_from_ns $S $ip $FX_NETID -c 1 -W 1 | grep -q '1 received'"; then
+    # FIX: il bash -c riceveva nx ma non nx_raw (chiamata da nx): "command not found", FAIL sempre.
+    # wait_for esegue gia' "$@" nella shell corrente, quindi basta una funzione.
+    if wait_for 300 3 sc_ping_once "$S" "$ip"; then
       tping=$(( $(date +%s) - t0 )); chk "ping verso n1 ripreso" true
     else tping="?"; chk "ping verso n1 ripreso" false; fi
     metric "spegnimento_rilevato" "$tdown" s; metric "ACTIVE_dopo" "$tact" s; metric "ping_dopo" "$tping" s
@@ -158,8 +162,8 @@ sc_node_down() {
   use_test MSK-12
   chk "nodo $T di nuovo raggiungibile" test "$fl" -eq 0
   evo abilita compute service set --enable "$T" nova-compute
-  wait_for 120 5 bash -c "openstack compute service list --service nova-compute -f value -c Host -c State | grep -q '^$T up'"
-  chk "nova-compute di $T up" last_rc0
+  # FIX: last_rc0 leggeva il codice dell'ultimo ev_run (compute service set), non dell'attesa
+  chk "nova-compute di $T up" wait_for 120 5 bash -c "openstack compute service list --service nova-compute -f value -c Host -c State | grep -q '^$T up'"
   evn "$T" virsh "docker exec nova_libvirt virsh list --all --name"
   chk "nessuna VM doppia su $T (domini evacuati rimossi)" last_not "instance-"
   evc salute "ceph health"; chk "Ceph di nuovo in HEALTH_OK" last_has '^HEALTH_OK'
@@ -183,7 +187,7 @@ sc_vip_down() {
   else chk "VIP passato a un altro nodo" false; fi
   ev_run api "API sul VIP" api_ports_ok; chk "API in risposta" last_rc0
   evo token token issue; chk "token Keystone emesso" last_rc0
-  node_on "$h"; wait_cluster_back "$h"; chk "il nodo $h rientra" last_rc0 || true
+  node_on "$h"; chk "il nodo $h rientra" wait_cluster_back "$h"
   chk "cluster di nuovo sano" ceph_health_ok
 }
 
@@ -232,8 +236,8 @@ sc_full_down() {
   for n in "${NODES[@]}"; do node_on "$n"; done
   for n in "${NODES[@]}"; do wait_node_up "$n" 1200; done
   chk "tutti i nodi raggiungibili (tempo $(( $(date +%s) - t0 ))s)" true; metric "ripartenza_nodi" "$(( $(date +%s) - t0 ))" s
-  wait_for 900 10 bash -c "openstack token issue >/dev/null 2>&1" || { mariadb_fix; wait_for 900 10 bash -c "openstack token issue >/dev/null 2>&1"; }
-  chk "API Keystone raggiungibili" last_rc0
+  wait_for 900 10 bash -c "openstack token issue >/dev/null 2>&1" || mariadb_fix
+  chk "API Keystone raggiungibili" wait_for 900 10 bash -c "openstack token issue >/dev/null 2>&1"
   metric "ripartenza_API" "$(( $(date +%s) - t0 ))" s
   chk "Galera ${#NODES[@]}/${#NODES[@]}" test "$(galera_size "${NODES[0]}")" -eq "${#NODES[@]}"
   evn "${NODES[0]}" rabbit "docker exec rabbitmq rabbitmqctl cluster_status 2>/dev/null | grep -A5 'Running Nodes'"
@@ -259,10 +263,9 @@ sc_rolling() {
   T=$(other_node "${SELF:-}")
   if [[ $T == "${SELF:-}" ]]; then scn_skip_all "serve almeno un nodo diverso da quello su cui gira il collaudo"; return; fi
   evn "$T" reboot "nohup sh -c 'sleep 2; reboot' >/dev/null 2>&1 &"
-  wait_node_down "$T" 120; wait_node_up "$T" 900
-  chk "il nodo $T torna raggiungibile" last_rc0
-  wait_for 600 10 bash -c "openstack compute service list --service nova-compute -f value -c Host -c State | grep -q '^$T up'"
-  chk "servizi OpenStack tornano senza intervento" last_rc0
+  wait_node_down "$T" 120
+  chk "il nodo $T torna raggiungibile" wait_node_up "$T" 900
+  chk "servizi OpenStack tornano senza intervento" wait_for 600 10 bash -c "openstack compute service list --service nova-compute -f value -c Host -c State | grep -q '^$T up'"
   wait_ceph_ok 900; chk "Ceph HEALTH_OK" ceph_health_ok
   use_test RES-04
   api_probe_start "$T_DIR/RES-04_sonda_api.txt"
@@ -306,7 +309,7 @@ t_RES_01() {
   [[ -n $TESTVM_IMAGE ]] || { skip "serve TESTVM_IMAGE con fio (vedere tools/make_testvm_image.sh)"; return; }
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   local i v nodei
-  vm_up obs --image "$TESTVM_IMAGE" --user "$TESTVM_USER" --flavor "$FLAVOR_SMALL" --host "${NODES[0]}"
+  vm_up obs_res01 --image "$TESTVM_IMAGE" --user "$TESTVM_USER" --flavor "$FLAVOR_SMALL" --host "${NODES[0]}"
   for i in 1 2 3 4 5 6; do
     nodei=${NODES[$(( (i-1) % ${#NODES[@]} ))]}
     vm_up "bg$i" --image "$TESTVM_IMAGE" --user "$TESTVM_USER" --flavor "$FLAVOR_SMALL" --host "$nodei"
@@ -314,11 +317,11 @@ t_RES_01() {
     wait_for 60 3 bash -c "[[ \$(openstack volume show '$v' -f value -c status) == available ]]"
     evo "att$i" server add volume "$P-bg$i" "$v"
   done
-  vm_wait_ssh obs 300
+  vm_wait_ssh obs_res01 300
   for i in 1 2 3 4 5 6; do
     vm_wait_ssh "bg$i" 300
     vm_exec "bg$i" "sudo sh -c 'nohup fio --name=bg --filename=/dev/vdb --rw=randrw --rwmixread=70 --bs=4k --iodepth=4 --direct=1 --time_based --runtime=86400 --rate_iops=200 --output=/tmp/fio.out >/dev/null 2>&1 &'" >/dev/null
-    vm_exec obs "nohup sh -c 'ping -c 86400 $(vm_ip bg$i) > /tmp/os-ping-bg$i.txt 2>&1' >/dev/null 2>&1 &" >/dev/null
+    vm_exec obs_res01 "nohup sh -c 'ping -c 86400 $(vm_ip bg$i) > /tmp/os-ping-bg$i.txt 2>&1' >/dev/null 2>&1 &" >/dev/null
   done
   BASE_LOAD=1; echo "$T_ID" >"$RUN_DIR/baseline.on"
   ev_run fio_stato "stato di fio sulle 6 VM" bash -c 'for i in 1 2 3 4 5 6; do echo bg$i; done'
@@ -370,7 +373,7 @@ baseline_collect() {
     [[ -n ${VM_ID[bg$i]:-} ]] || continue
     ev_run "fio_fine_bg$i" "esito fio su bg$i" vm_exec "bg$i" "sudo pkill -INT fio; sleep 2; tail -n 25 /tmp/fio.out"
   done
-  ev_run ping_fine "perdita ping verso le 6 VM (osservatore)" vm_exec obs "pkill -INT ping; sleep 1; for f in /tmp/os-ping-bg*.txt; do echo == \$f; tail -n 3 \$f; done"
+  ev_run ping_fine "perdita ping verso le 6 VM (osservatore)" vm_exec obs_res01 "pkill -INT ping; sleep 1; for f in /tmp/os-ping-bg*.txt; do echo == \$f; tail -n 3 \$f; done"
   info "carico di fondo fermato e documentato"
   rm -f "$RUN_DIR/baseline.on"
 }

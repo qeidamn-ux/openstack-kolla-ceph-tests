@@ -117,3 +117,7 @@ BACKUP_DEST=""                # es. utente@host:/percorso/ fuori dai nodi; se vu
 E2E4_VMS=15
 E2E5_MAX_VMS=60               # tetto di sicurezza per flavor in E2E-05
 PRF8_VMS=20
+
+# Quote: il collaudo porta a illimitate le quote del progetto dell'openrc e le ripristina alla fine
+# (servono a CMP-12, E2E-04/05, PRF-07/08). no = lascia le quote come sono.
+RAISE_QUOTA=yes

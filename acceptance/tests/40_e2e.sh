@@ -126,7 +126,8 @@ t_E2E_05() {
     res_add massprefix "$P-lim-$f"
     if [[ -n $rej ]]; then chk "[$f] richiesta oltre il limite rifiutata con errore esplicito" test -n "$rej"
     else note "[$f] tetto di sicurezza E2E5_MAX_VMS=$max raggiunto senza rifiuto"; fi
-    err=$(openstack server list -f value -c Name -c Status | grep "$P-lim-$f" | grep -c ERROR)
+    # FIX: la VM rifiutata ($P-lim-$f-$made) resta in ERROR e non e' una "VM esistente"
+    err=$(openstack server list -f value -c Name -c Status | grep "$P-lim-$f-" | grep -v "^$P-lim-$f-$made " | grep -c ERROR)
     chk "[$f] le VM esistenti restano ACTIVE" test "$err" -eq 0
     mass_delete "lim-$f"
   done

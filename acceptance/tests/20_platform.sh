@@ -152,14 +152,25 @@ t_CEPH_10() {
 reg CEPH-11 L2 dest bm
 reg CEPH-12 L2 intr
 t_CEPH_12() {
-  local n all
+  local n before
   n=$(other_node)
+  # FIX: "ceph orch ps" usa la cache di cephadm (colonna REFRESHED) e dopo il riavvio di Docker mostrava
+  # ancora "running": il test passava in 0 s. Ora si confrontano i container Ceph sul nodo prima e dopo.
+  evn "$n" ceph_prima "docker ps --filter name=ceph- --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}}'"
+  before=$LAST
+  chk "container Ceph presenti su $n prima della prova" test -n "$before"
   evn "$n" docker_restart 'systemctl restart docker; sleep 5; systemctl is-active docker'
   chk "docker di nuovo attivo su $n" last_has '^active'
-  ceph_node_running() { local o; o=$(cx "ceph orch ps --hostname $n" | tail -n +2); [[ -n $o ]] && ! grep -vq 'running' <<<"$o"; }
-  if wait_for 300 10 ceph_node_running; then chk "demoni Ceph di $n riavviati da soli" true; metric "tempo_riavvio_demoni" "$WAITED" "s"
+  ceph_node_restarted() {
+    local now; now=$(nx "$n" "docker ps --filter name=ceph- --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}}'" 2>/dev/null)
+    # stessi container, tutti in esecuzione, nessuno con l'ora di avvio di prima
+    [[ $(awk '{print $1}' <<<"$now") == "$(awk '{print $1}' <<<"$before")" ]] || return 1
+    ! grep -qxFf <(printf '%s\n' "$before") <<<"$now"
+  }
+  if wait_for 300 10 ceph_node_restarted; then chk "demoni Ceph di $n riavviati da soli" true; metric "tempo_riavvio_demoni" "$WAITED" s
   else chk "demoni Ceph di $n riavviati da soli entro 300 s" false; fi
-  evc stato_finale 'ceph orch ps; ceph -s'
+  evn "$n" ceph_dopo "docker ps --filter name=ceph- --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}}'"
+  evc stato_finale "ceph orch ps --hostname $n --refresh; ceph -s"
   if wait_ceph_ok 600; then chk "cluster di nuovo HEALTH_OK" true; else chk "cluster di nuovo HEALTH_OK" false; fi
 }
 

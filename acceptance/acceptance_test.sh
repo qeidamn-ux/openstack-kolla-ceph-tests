@@ -289,13 +289,18 @@ gate_reason() {   # motivo per cui un test selezionato non viene eseguito (strin
 # ------------------------------------------------------------------ esecuzione
 sanit() { tr '\t\n\r' '   ' <<<"$1"; }
 finalize() {
-  local id=$1 st=${S_STATUS[$id]:-} nt=${S_NOTE[$id]:-} ko=0 ok=0 f=$EVID_DIR/$id/checks s0 dur
+  # FIX: "local id=$1 st=${S_STATUS[$id]}" espande $id PRIMA di assegnarlo: funzionava solo perche'
+  # i chiamanti hanno a loro volta una variabile "id" con lo stesso valore
+  local id=$1; local st=${S_STATUS[$id]:-} nt=${S_NOTE[$id]:-} ko=0 ok=0 f=$EVID_DIR/$id/checks s0 dur
   [[ -f $f ]] && { ko=$(grep -c '^KO|' "$f"); ok=$(grep -c '^OK|' "$f"); }
   if [[ -z $st ]]; then
     if (( ko > 0 )); then st=FAIL; elif (( ok > 0 )); then st=PASS
     elif grep -q '^INFO|\[lab, solo informativo\]' "$f" 2>/dev/null; then st=SKIP; nt="${nt:+$nt | }confronto con l'hardware reale non applicabile in lab (valori rilevati in evidenza)"
     else st=ERROR; nt="${nt:+$nt | }nessun controllo eseguito"; fi
-  elif [[ $st == PASS || $st == REGISTRATO ]] && (( ko > 0 )); then st=FAIL
+  elif (( ko > 0 )) && [[ $st != FAIL && $st != ERROR && $st != NOTRUN ]]; then
+    # FIX: un controllo KO vince sempre (prima LIMITE/SKIP/MANUALE nascondevano un FAIL)
+    [[ $st == PASS || $st == REGISTRATO ]] || nt="${nt:+$nt | }$ko controlli KO: esito $st sostituito da FAIL"
+    st=FAIL
   fi
   s0=${S_START[$id]:-$(date +%s)}; dur=$(( $(date +%s) - s0 ))
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$st" "$(sanit "$nt")" "$s0" "$dur" "$ok" "$ko" >>"$RUN_DIR/results.tsv"
@@ -326,8 +331,32 @@ run_scenario() {
   done
 }
 
+# FIX: con le quote di default (10 istanze, 20 vCPU) i test con molte VM fallivano per quota
+# (E2E-04, PRF-07/08) o passavano scambiando la quota per risorse finite (CMP-12).
+# Il collaudo alza le quote del progetto in uso e le ripristina a fine esecuzione.
+QUOTA_KEYS="instances cores ram volumes gigabytes snapshots ports"
+quota_raise() {
+  [[ ${RAISE_QUOTA:-yes} == yes ]] || return 0
+  local prj=${OS_PROJECT_NAME:-admin} k args=()
+  openstack quota show -f json "$prj" >"$RUN_DIR/quota_prima.json" 2>/dev/null || { warn "quote di $prj non leggibili: lasciate invariate"; return 0; }
+  for k in $QUOTA_KEYS; do args+=(--$k -1); done
+  if openstack quota set "${args[@]}" "$prj" >/dev/null 2>&1; then log "quote di $prj portate a illimitate (ripristino a fine esecuzione)"; QUOTA_RAISED=$prj
+  else warn "quote di $prj non modificabili: i test con molte VM possono fallire per quota"; fi
+}
+quota_restore() {
+  [[ -n ${QUOTA_RAISED:-} && -s $RUN_DIR/quota_prima.json ]] || return 0
+  local args
+  # quota show -f json: dizionario {risorsa: limite} oppure lista [{Resource, Limit}] secondo la versione del client
+  args=$(QUOTA_KEYS="$QUOTA_KEYS" python3 -c 'import json,os,sys
+d=json.load(open(sys.argv[1]))
+if isinstance(d,list): d={x.get("Resource"):x.get("Limit") for x in d}
+print(" ".join("--%s %s" % (k,d[k]) for k in os.environ["QUOTA_KEYS"].split() if isinstance(d.get(k),int)))' "$RUN_DIR/quota_prima.json" 2>/dev/null)
+  # shellcheck disable=SC2086
+  [[ -n $args ]] && openstack quota set $args "$QUOTA_RAISED" >/dev/null 2>&1 && log "quote di $QUOTA_RAISED ripristinate" || warn "ripristino delle quote di $QUOTA_RAISED non riuscito: valori originali in quota_prima.json"
+}
 do_cleanup() {
   [[ -n ${CLEANED:-} ]] && return; CLEANED=1
+  quota_restore
   declare -F baseline_collect >/dev/null && [[ -e $RUN_DIR/baseline.on ]] && baseline_collect
   if (( KEEP )); then log "--keep: risorse di prova lasciate (pulizia con ./acceptance_test.sh --cleanup $RUNID)"; return; fi
   cleanup_run "$RUN_DIR"
@@ -373,6 +402,7 @@ main() {
     echo "Verificare di essere nella finestra di collaudo concordata e che i dati sui nodi non siano critici."
     read -r -p "Scrivere SI per continuare: " r; [[ $r == SI ]] || { log "annullato dall'operatore"; exit 1; }
   fi
+  quota_raise   # dopo dry-run e conferme: da qui in poi il ripristino e' garantito da do_cleanup
   # --- esecuzione: base (sola lettura e creazione/eliminazione), poi intrusivi, poi scenari
   for r in "${mark_later[@]}"; do IFS='|' read -r id st why <<<"$r"; mark "$id" "$st" "$why"; done
   for id in "${plan_s[@]}"; do run_one "$id"; done

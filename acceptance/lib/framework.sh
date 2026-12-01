@@ -96,10 +96,12 @@ last_eval() { LAST="$LAST" bash -c "$1"; }   # espressione bash che usa $LAST
 last_rc0() { [[ ${LAST_RC:-1} -eq 0 ]]; }
 last_rc()  { [[ ${LAST_RC:-1} -ne 0 ]]; }
 # numeri
-num_eq() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0==b+0)}'; }
-num_ge() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>=b+0)}'; }
-num_le() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0<=b+0)}'; }
-num_near() { awk -v a="$1" -v b="$2" -v t="${3:-0.15}" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d<=b*t)}'; }
+# FIX: un valore vuoto o non numerico fa fallire il confronto (prima valeva 0)
+is_num() { [[ $1 =~ ^-?[0-9]+([.][0-9]+)?$ ]]; }
+num_eq() { is_num "$1" && is_num "$2" && awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0==b+0)}'; }
+num_ge() { is_num "$1" && is_num "$2" && awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>=b+0)}'; }
+num_le() { is_num "$1" && is_num "$2" && awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0<=b+0)}'; }
+num_near() { is_num "$1" && is_num "$2" && awk -v a="$1" -v b="$2" -v t="${3:-0.15}" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d<=b*t)}'; }
 
 # chk_hw: confronto con le dimensioni dell'hardware reale (CPU, RAM, dischi, capacita', velocita').
 # Sul ferro e' un controllo vero; in ambiente lab (VM piccole) viene solo annotato.
@@ -175,7 +177,8 @@ dbpass() {
   printf '%s' "$_DBP"
 }
 nx_raw() {
-  local n=$1; shift; local cmd="$*"
+  # FIX: pipefail, altrimenti "comando | tail" restituisce sempre il codice di tail (0)
+  local n=$1; shift; local cmd="set -o pipefail; $*"
   if [[ -n ${SELF:-} && $n == "$SELF" ]]; then
     bash -lc "$cmd"
   else
@@ -216,8 +219,9 @@ node_alive() { ssh "${SSH_OPTS[@]}" -o ConnectTimeout=4 "$SSH_USER@$1" true 2>/d
 
 # ceph: usa il client locale se funziona, altrimenti cephadm shell sul nodo CEPH_HOST
 cx() {
-  if [[ $CEPH_MODE == local ]]; then bash -c "$*"
-  else nx "$CEPH_HOST" "cephadm shell -- bash -c $(printf '%q' "$*") 2>/dev/null"; fi
+  if [[ $CEPH_MODE == local ]]; then bash -c "set -o pipefail; $*"
+  # FIX: lo stderr del comando (errori di rbd/rados) resta visibile; si scarta solo quello di cephadm
+  else nx "$CEPH_HOST" "cephadm shell -- bash -c $(printf '%q' "set -o pipefail; { $*; } 2>&1") 2>/dev/null"; fi
 }
 
 # ---------------------------------------------------------------- BMC / IPMI
@@ -269,7 +273,9 @@ cleanup_run() {
       image)    openstack image delete "$i" ;;
       fip)      openstack floating ip delete "$i" ;;
       router)   openstack router unset --external-gateway "$i" 2>/dev/null
-                for s in $(openstack router show "$i" -f value -c interfaces_info 2>/dev/null | grep -o '"subnet_id": "[^"]*"' | cut -d'"' -f4); do openstack router remove subnet "$i" "$s"; done
+                # FIX: -f value non stampa JSON; si legge interfaces_info in JSON
+                for s in $(openstack router show "$i" -f json -c interfaces_info 2>/dev/null | python3 -c 'import json,sys
+for x in json.load(sys.stdin).get("interfaces_info") or []: print(x.get("subnet_id",""))' 2>/dev/null); do openstack router remove subnet "$i" "$s"; done
                 openstack router delete "$i" ;;
       port)     openstack port delete "$i" ;;
       subnet)   openstack subnet delete "$i" ;;
@@ -355,6 +361,10 @@ vm_up() {
     esac
   done
   local az=(); [[ -n $host ]] && az=(--availability-zone "nova:$host")
+  # FIX: due server con lo stesso nome rendono ambigui server show/vm_host/vm_ip ("More than one Server")
+  if [[ -n ${VM_ID[$name]:-} ]] || openstack server show "$P-$name" -f value -c id >/dev/null 2>&1; then
+    LAST="server $P-$name gia' esistente in questa esecuzione: usare un nome univoco o vm_down"; LAST_RC=1; return 1
+  fi
   VM_USER[$name]=$user
   if ev "vm_$name" openstack server create --wait -f value -c id --flavor "$flavor" --image "$img" \
         --network "$net" --key-name "$FX_KEY" --security-group "$FX_SG" "${az[@]}" "${extra[@]}" "$P-$name"; then
@@ -366,7 +376,7 @@ declare -A VM_ID=() VM_USER=() VM_IPC=() VM_HOSTC=()
 vm_ip()   { local n=$1; [[ -n ${VM_IPC[$n]:-} ]] || VM_IPC[$n]=$(openstack server show "$P-$n" -f value -c addresses | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n1); echo "${VM_IPC[$n]}"; }
 vm_host() { openstack server show "$P-$1" -f value -c OS-EXT-SRV-ATTR:host; }
 vm_status() { openstack server show "$P-$1" -f value -c status; }
-vm_down() { openstack server delete --wait "$P-$1" >/dev/null 2>&1; unset 'VM_IPC[$1]'; }
+vm_down() { openstack server delete --wait "$P-$1" >/dev/null 2>&1; unset 'VM_IPC[$1]' 'VM_ID[$1]'; }
 # esecuzione dentro la VM, dal namespace ovnmeta dell'hypervisor che la ospita
 vm_exec() {  # vm_exec NOME "comando"  [rete-id]
   local n=$1 cmd=$2 netid=${3:-$FX_NETID} h ip u

@@ -112,7 +112,10 @@ precheck() {
 # ------------------------- 2. Verifica HA / servizi / OVN / Ceph -------------
 verify_platform() {
   log_step "Verifica HA, servizi, OVN, Ceph"
-  ssh_dep "N_CONTROL=${#CONTROL_NODES[@]} bash -s" << 'ENDSSH'
+  # FIX: le righe [FAIL] stampate sul nodo remoto non incrementavano FAILURES: exit 0 anche
+  # con Galera o OVN rotti. Ora l'output viene raccolto, mostrato e contato.
+  local out nf
+  out="$(ssh_dep "N_CONTROL=${#CONTROL_NODES[@]} bash -s" << 'ENDSSH'
 source /opt/kolla-venv/bin/activate
 source /root/admin-openrc.sh
 
@@ -139,10 +142,16 @@ openstack volume service list -f value -c Binary -c Host -c State 2>/dev/null | 
 openstack volume service list -f value -c Host 2>/dev/null | grep -qi "@rbd" && echo "  [OK] backend cinder-volume@rbd presente" || echo "  [WARN] backend rbd non visto"
 
 echo "--- Ceph ---"
-ceph health 2>/dev/null | sed 's/^/    /' || echo "  ceph non raggiungibile"
+# FIX: lo stato di Ceph era solo stampato; HEALTH_ERR o Ceph irraggiungibile ora contano come FAIL
+ch=$(ceph health 2>/dev/null || cephadm shell -- ceph health 2>/dev/null | tail -n1)
+case "$ch" in
+  HEALTH_OK*)   echo "  [OK] $ch" ;;
+  HEALTH_WARN*) echo "  [WARN] $ch" ;;
+  *)            echo "  [FAIL] Ceph: ${ch:-non raggiungibile}" ;;
+esac
 
 ## DAVE
-if grep -Eq '^enable_skyline: *"yes"' /etc/kolla/globals.yml; then
+if grep -Eq "^enable_skyline: *[\"']?yes[\"']?" /etc/kolla/globals.yml; then
   echo "--- Skyline ---"
   VIPA=$(awk '/^kolla_internal_vip_address:/{gsub(/"/,"",$2); print $2}' /etc/kolla/globals.yml)
   code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "http://${VIPA}:9999/" 2>/dev/null)
@@ -151,6 +160,10 @@ if grep -Eq '^enable_skyline: *"yes"' /etc/kolla/globals.yml; then
 fi
 ## DAVE
 ENDSSH
+)"
+  echo "$out"
+  nf=$(grep -c '\[FAIL\]' <<<"$out")
+  if [ "$nf" -gt 0 ]; then log_fail "verifica piattaforma: $nf controlli in FAIL"; FAILURES=$((FAILURES+nf)); fi
 }
 
 ## DAVE
@@ -243,8 +256,16 @@ if [ "$st" = "ACTIVE" ] && [ -n "$TIP" ]; then
 sleep 25
 if ping -c 4 -W 2 $TIP >/dev/null 2>&1; then echo "OS_EASTWEST_OK"; else echo "OS_EASTWEST_FAIL"; fi
 UD
-  openstack server show os-probe >/dev/null 2>&1 || \
-    openstack server create --image cirros --flavor m1.tiny --nic net-id="$NETID" \
+  # FIX: una os-probe rimasta da un'esecuzione precedente ha ancora OS_EASTWEST_OK nella console:
+  # il test passava senza pingare nulla. La probe si ricrea sempre, su un host diverso dal bersaglio
+  # (cosi' il ping attraversa davvero il tunnel Geneve).
+  openstack server delete --wait os-probe >/dev/null 2>&1 || true
+  THOST=$(openstack server show os-target -f value -c OS-EXT-SRV-ATTR:host 2>/dev/null || true)
+  PHOST=$(openstack compute service list --service nova-compute -f value -c Host -c State 2>/dev/null | awk -v t="$THOST" '$2=="up" && $1!=t{print $1; exit}' || true)
+  AZ=""; [ -n "$PHOST" ] && AZ="--availability-zone nova:$PHOST"
+  echo "PROBE_HOST ${PHOST:-qualsiasi} (bersaglio su ${THOST:-?})"
+  # shellcheck disable=SC2086
+  openstack server create --image cirros --flavor m1.tiny --nic net-id="$NETID" $AZ \
       --key-name os-key --user-data /tmp/os_probe_ud.sh os-probe >/dev/null
   for i in $(seq 1 40); do
     st2=$(openstack server show os-probe -f value -c status 2>/dev/null || echo "")
@@ -277,7 +298,7 @@ echo "VOLUME_STATUS $vst"
 openstack server list --name os- -f value -c Name -c Status -c Networks 2>/dev/null | sed 's/^/    /'
 ENDSSH
 )"
-  echo "$out" | grep -vE "^(MTU_|TARGET_|PROBE_|EASTWEST_|VOLUME_)" | sed 's/^/  /'
+  echo "$out" | grep -vE "^(MTU_|TARGET_|PROBE_STATUS|EASTWEST_|VOLUME_)" | sed 's/^/  /'
   echo "$out" | grep -q "MTU_OK"          && log_ok "MTU tenant = ${EXPECTED_TENANT_MTU} (path_mtu del 02 confermato)" || echo "$out" | grep MTU_WARN | sed 's/^/  [WARN] /'
   echo "$out" | grep -q "TARGET_STATUS ACTIVE" && log_ok "VM bersaglio ACTIVE (Nova+KVM+Ceph)" || { log_fail "VM bersaglio non ACTIVE"; FAILURES=$((FAILURES+1)); }
   if echo "$out" | grep -q "EASTWEST_OK"; then
