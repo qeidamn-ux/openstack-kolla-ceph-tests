@@ -365,13 +365,34 @@ vm_up() {
   if [[ -n ${VM_ID[$name]:-} ]] || openstack server show "$P-$name" -f value -c id >/dev/null 2>&1; then
     LAST="server $P-$name gia' esistente in questa esecuzione: usare un nome univoco o vm_down"; LAST_RC=1; return 1
   fi
-  VM_USER[$name]=$user
-  if ev "vm_$name" openstack server create --wait -f value -c id --flavor "$flavor" --image "$img" \
-        --network "$net" --key-name "$FX_KEY" --security-group "$FX_SG" "${az[@]}" "${extra[@]}" "$P-$name"; then
-    VM_ID[$name]=$(tail -n1 <<<"$LAST"); res_add server "$P-$name"; return 0
+  # FIX: con --host Nova salta i filtri dello scheduler e invia la richiesta al nova-compute di quell'host
+  # anche se e' giu': la VM resta in BUILD per sempre. Prima si controlla il compute; se non e' pronto
+  # il test risulta ERROR (ambiente non pronto), non FAIL.
+  if [[ -n $host ]] && ! compute_up "$host"; then
+    ev_run "compute_$host" "stato di nova-compute su $host" openstack compute service list --service nova-compute --host "$host"
+    [[ -n ${T_ID:-} ]] && set_status ERROR "ambiente non pronto: nova-compute su $host non e' enabled/up (VM $name non creata)"
+    LAST="nova-compute su $host non e' enabled/up"; LAST_RC=2; return 2
   fi
-  res_add server "$P-$name"; return 1
+  VM_USER[$name]=$user
+  # FIX: "server create --wait" non ha timeout: una VM bloccata in BUILD fermava tutto il collaudo.
+  # Ora si crea senza --wait e si attende ACTIVE per VM_BUILD_TIMEOUT secondi (ERROR esce subito).
+  if ! ev "vm_$name" openstack server create -f value -c id --flavor "$flavor" --image "$img" \
+        --network "$net" --key-name "$FX_KEY" --security-group "$FX_SG" "${az[@]}" "${extra[@]}" "$P-$name"; then
+    res_add server "$P-$name"; return 1
+  fi
+  VM_ID[$name]=$(tail -n1 <<<"$LAST"); res_add server "$P-$name"
+  if ! wait_for "${VM_BUILD_TIMEOUT:-300}" 5 vm_build_done "$name"; then
+    VM_ST="timeout ${VM_BUILD_TIMEOUT:-300} s"
+  fi
+  if [[ $VM_ST != ACTIVE ]]; then
+    ev_run "vm_${name}_stato" "stato di $P-$name dopo la creazione ($VM_ST)" \
+      openstack server show "$P-$name" -c status -c OS-EXT-SRV-ATTR:host -c fault -f yaml
+    LAST="VM $P-$name non ACTIVE: $VM_ST"; LAST_RC=1; return 1
+  fi
+  LAST=${VM_ID[$name]}; LAST_RC=0; return 0
 }
+# vm_build_done NOME: 0 quando la VM e' ACTIVE o ERROR (stato in VM_ST), 1 mentre e' in BUILD
+vm_build_done() { VM_ST=$(openstack server show "$P-$1" -f value -c status 2>/dev/null); [[ $VM_ST == ACTIVE || $VM_ST == ERROR ]]; }
 declare -A VM_ID=() VM_USER=() VM_IPC=() VM_HOSTC=()
 vm_ip()   { local n=$1; [[ -n ${VM_IPC[$n]:-} ]] || VM_IPC[$n]=$(openstack server show "$P-$n" -f value -c addresses | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n1); echo "${VM_IPC[$n]}"; }
 vm_host() { openstack server show "$P-$1" -f value -c OS-EXT-SRV-ATTR:host; }
@@ -439,6 +460,74 @@ ceph_health_ok() { cx "ceph health" 2>/dev/null | grep -q '^HEALTH_OK'; }
 wait_ceph_ok() { wait_for "${1:-600}" 10 ceph_health_ok; }
 wait_node_up() { wait_for "${2:-900}" 10 node_alive "$1"; }
 wait_node_down() { wait_for "${2:-180}" 3 bash -c "! ssh ${SSH_OPTS[*]} -o ConnectTimeout=3 $SSH_USER@$1 true 2>/dev/null"; }
+## DAVE
+# ---------------------------------------------------------------- stato dei servizi (controllo iniziale e gate)
+# Ogni hc_* stampa righe "OK|descrizione" oppure "KO|descrizione". Il runner le usa all'avvio
+# (preflight.txt) e prima dei test intrusivi e degli scenari distruttivi.
+HC_DBQ='docker exec mariadb mysql -uroot -p@@DBPASS@@ -N -e'
+# hc_parse TIPO: legge il JSON di "compute service list", "volume service list" o "network agent list"
+hc_parse() {
+  python3 -c 'import json,sys
+kind=sys.argv[1]
+try: d=json.load(sys.stdin)
+except Exception: print("KO|%s: risposta non leggibile" % kind); sys.exit()
+g=lambda x,*k: next((x[i] for i in k if i in x), None)
+bad=[]; n=0
+for x in d:
+    if kind=="agenti Neutron":
+        name="%s@%s" % (g(x,"Agent Type","agent_type"), g(x,"Host","host"))
+        en=g(x,"State","admin_state_up","Admin State Up"); en = en in (True,"UP","True","true",None)
+        alive=g(x,"Alive","is_alive","alive"); ok = alive in (True,":-)","True","true")
+    else:
+        name="%s@%s" % (g(x,"Binary","binary"), g(x,"Host","host"))
+        en=(g(x,"Status","status") or "enabled")=="enabled"
+        ok=(g(x,"State","state") or "")=="up"
+    if not en: continue
+    n+=1
+    if not ok: bad.append(name)
+if not n: print("KO|%s: nessun servizio abilitato trovato" % kind)
+elif bad: print("KO|%s: %d su %d giu\x27 (%s)" % (kind,len(bad),n,", ".join(bad)))
+else: print("OK|%s: %d su %d up" % (kind,n,n))' "$1"
+}
+hc_os_services() {
+  openstack compute service list -f json 2>/dev/null | hc_parse "servizi Nova"
+  openstack network agent list -f json 2>/dev/null | hc_parse "agenti Neutron"
+  if openstack volume service list -f json >/dev/null 2>&1; then openstack volume service list -f json 2>/dev/null | hc_parse "servizi Cinder"; fi
+}
+hc_galera() {
+  local n out sz st
+  for n in "${CONTROLS[@]}"; do
+    out=$(nx "$n" "$HC_DBQ \"SHOW STATUS WHERE Variable_name IN ('wsrep_cluster_size','wsrep_local_state_comment')\"" 2>/dev/null)
+    sz=$(awk '$1=="wsrep_cluster_size"{print $2}' <<<"$out"); st=$(awk '$1=="wsrep_local_state_comment"{print $2}' <<<"$out")
+    if [[ $sz == "${#CONTROLS[@]}" && $st == Synced ]]; then echo "OK|Galera su $n: $sz nodi, Synced"
+    else echo "KO|Galera su $n: cluster_size=${sz:-?} (attesi ${#CONTROLS[@]}), stato=${st:-?}"; fi
+  done
+}
+hc_rabbit() {
+  local out r p
+  out=$(nx "${CONTROLS[0]}" "docker exec rabbitmq rabbitmqctl cluster_status --formatter json" 2>/dev/null)
+  r=$(python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["running_nodes"]), len(d.get("partitions") or []))' <<<"$out" 2>/dev/null)
+  read -r r p <<<"$r"
+  if [[ $r == "${#CONTROLS[@]}" && ${p:-0} == 0 ]]; then echo "OK|RabbitMQ: $r nodi in esecuzione, nessuna partizione"
+  else echo "KO|RabbitMQ: nodi in esecuzione ${r:-?} (attesi ${#CONTROLS[@]}), partizioni ${p:-?}"; fi
+}
+hc_ceph() {
+  [[ ${CEPH_MODE:-none} == none ]] && { echo "KO|Ceph: client non disponibile"; return; }
+  local h; h=$(cx "ceph health" 2>/dev/null | tail -n1)
+  [[ $h == HEALTH_OK* ]] && echo "OK|Ceph: HEALTH_OK" || echo "KO|Ceph: ${h:-stato non leggibile}"
+}
+hc_containers() {  # container unhealthy, fermi o in riavvio su ogni nodo (PREFLIGHT_IGNORE: regex di nomi da ignorare)
+  local n out bad
+  for n in "${NODES[@]}"; do
+    out=$(nx "$n" "docker ps -a --format '{{.Names}}|{{.Status}}'" 2>/dev/null) || { echo "KO|container su $n: docker non interrogabile"; continue; }
+    bad=$(awk -F'|' -v ign="${PREFLIGHT_IGNORE:-}" '(ign=="" || $1 !~ ign) && $2 ~ /unhealthy|^Exited|^Restarting|^Dead|^Created/ {printf "%s%s (%s)", (c++?", ":""), $1, $2}' <<<"$out")
+    [[ -z $bad ]] && echo "OK|container su $n: $(grep -c . <<<"$out") senza problemi" || echo "KO|container su $n: $bad"
+  done
+}
+hc_all()  { hc_os_services; hc_galera; hc_rabbit; hc_ceph; hc_containers; }
+hc_gate() { hc_os_services; hc_ceph; }   # versione rapida prima di intrusivi e scenari
+compute_up() { openstack compute service list --service nova-compute --host "$1" -f value -c Status -c State 2>/dev/null | grep -q '^enabled up$'; }
+## DAVE
 galera_size() { nx "$1" "docker exec mariadb mysql -uroot -p@@DBPASS@@ -N -e \"SHOW STATUS LIKE 'wsrep_cluster_size'\" 2>/dev/null" | awk '{print $2}'; }
 
 # pyj 'espressione python su d': legge il JSON in $LAST (stampa il risultato; vuoto se errore)

@@ -43,6 +43,7 @@ Opzioni:
   --interactive          chiede l'esito dei test manuali durante l'esecuzione
   --yes                  non chiede conferma prima di intrusivi e distruttivi
   --no-gate              prosegue anche se Ceph/API non sono sani all'inizio
+  --skip-preflight       prosegue anche se il controllo iniziale dei servizi trova problemi
   --keep                 non elimina le risorse di prova a fine esecuzione
   --conf FILE            file di configurazione (default: acceptance.conf)
   --run-id ID            identificativo dell'esecuzione (default: data e ora)
@@ -57,13 +58,13 @@ EOF
 }
 
 # ------------------------------------------------------------------ argomenti
-SEL=""; ALL=0; LEVEL=5; OK_INTR=0; OK_DEST=0; OK_HEAVY=0; ENV_OVR=""; INTERACTIVE=0; YES=0; NOGATE=0; KEEP=0
+SEL=""; SKIP_PF=0; ALL=0; LEVEL=5; OK_INTR=0; OK_DEST=0; OK_HEAVY=0; ENV_OVR=""; INTERACTIVE=0; YES=0; NOGATE=0; KEEP=0
 CONF=""; RUNID=""; OUTBASE=""; DRY=0; DO_LIST=0; DO_REPORT=0; CLEAN_ID=""; SWEEP=0; RECORDS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     --list) DO_LIST=1;; --run) SEL=$2; shift;; --all) ALL=1;; --level) LEVEL=$2; shift;;
     --intrusive) OK_INTR=1;; --destructive) OK_DEST=1;; --heavy) OK_HEAVY=1;;
-    --env) ENV_OVR=$2; shift;; --interactive) INTERACTIVE=1;; --yes|-y) YES=1;; --no-gate) NOGATE=1;; --keep) KEEP=1;;
+    --env) ENV_OVR=$2; shift;; --interactive) INTERACTIVE=1;; --yes|-y) YES=1;; --no-gate) NOGATE=1;; --skip-preflight) SKIP_PF=1;; --keep) KEEP=1;;
     --conf) CONF=$2; shift;; --run-id) RUNID=$2; shift;; --out) OUTBASE=$2; shift;; --dry-run) DRY=1;;
     --record) RECORDS+=("$2"); shift;; --report) DO_REPORT=1;; --cleanup) CLEAN_ID=$2; shift;; --sweep) SWEEP=1;;
     -h|--help) usage; exit 0;;
@@ -243,6 +244,18 @@ preflight() {
   else CEPH_MODE=none; warn "client Ceph non disponibile: i test CEPH risulteranno in errore"; fi
   export CEPH_MODE
   [[ $CEPH_MODE == none ]] || { ceph_health_ok || { (( NOGATE )) && warn "Ceph non e' in HEALTH_OK" || die "Ceph non e' in HEALTH_OK all'avvio (usare --no-gate per proseguire)"; }; }
+## DAVE
+  # controllo iniziale dei servizi: Nova, Neutron, Cinder, Galera, RabbitMQ, Ceph, container
+  local ko
+  log "controllo iniziale dei servizi (risultato in preflight.txt)"
+  hc_all >"$RUN_DIR/preflight.txt" 2>&1
+  ko=$(grep -c '^KO|' "$RUN_DIR/preflight.txt")
+  grep '^KO|' "$RUN_DIR/preflight.txt" | while IFS='|' read -r _ d; do log "  KO  $d"; done
+  if (( ko > 0 )); then
+    if (( SKIP_PF )); then warn "controllo iniziale: $ko problemi, si prosegue per --skip-preflight (i test coinvolti possono risultare ERROR o FAIL)"
+    else die "controllo iniziale: $ko problemi nei servizi (dettaglio in $RUN_DIR/preflight.txt). Risolvere e rilanciare, oppure usare --skip-preflight"; fi
+  else log "controllo iniziale: $(grep -c '^OK|' "$RUN_DIR/preflight.txt") controlli OK"; fi
+## DAVE
   for id in "${T_ORDER[@]}"; do printf '%s\t%s\t%s\t%s\n' "$id" "${T_LEVEL[$id]}" "${T_CLASS[$id]}" "$(echo ${T_TAGS[$id]})"; done >"$RUN_DIR/registry.tsv"
   # informazioni di contesto per il verbale
   {
@@ -371,6 +384,20 @@ finish() {
   exit $rc
 }
 trap on_int INT TERM
+## DAVE
+# Prima di ogni test intrusivo e di ogni scenario distruttivo: servizi OpenStack up e Ceph HEALTH_OK.
+# Si attende fino a GATE_WAIT secondi (un test precedente puo' aver lasciato un servizio in ripresa);
+# se l'ambiente non torna pronto i test non vengono eseguiti e risultano ERROR con il motivo.
+env_ready() { ! hc_gate | grep -q '^KO|'; }
+env_gate() {   # env_gate ETICHETTA -> 0 se si puo' eseguire; altrimenti GATE_WHY contiene il motivo
+  GATE_WHY=""; (( NOGATE )) && return 0
+  env_ready && return 0
+  log "$1: ambiente non pronto, attendo fino a ${GATE_WAIT:-300} s"
+  wait_for "${GATE_WAIT:-300}" 15 env_ready && return 0
+  GATE_WHY="ambiente non pronto prima del test: $(hc_gate | awk -F'|' '$1=="KO"{printf "%s%s", (c++?"; ":""), $2}')"
+  hc_gate >>"$RUN_DIR/gate_falliti.txt"; return 1
+}
+## DAVE
 
 main() {
   local id plan_s=() plan_m=() plan_i=() plan_scen=() skipped=0 r name seen=" "
@@ -406,9 +433,17 @@ main() {
   # --- esecuzione: base (sola lettura e creazione/eliminazione), poi intrusivi, poi scenari
   for r in "${mark_later[@]}"; do IFS='|' read -r id st why <<<"$r"; mark "$id" "$st" "$why"; done
   for id in "${plan_s[@]}"; do run_one "$id"; done
-  for id in "${plan_i[@]}"; do run_one "$id"; done
+  for id in "${plan_i[@]}"; do
+    if env_gate "$id"; then run_one "$id"; else mark "$id" ERROR "$GATE_WHY"; fi
+  done
   # test manuali dei livelli alti non selezionati restano elencati nel verbale (stato NOTRUN) se non toccati
-  for name in "${plan_scen[@]}"; do run_scenario "$name"; done
+  for name in "${plan_scen[@]}"; do
+    if env_gate "scenario $name"; then run_scenario "$name"; continue; fi
+    for id in ${SCEN_IDS[$name]}; do
+      [[ -n ${S_CLOSED[$id]:-} ]] && continue
+      if selected "$id"; then mark "$id" ERROR "$GATE_WHY"; else mark "$id" NOTRUN "non selezionato"; fi
+    done
+  done
   do_cleanup
   finish 0
 }

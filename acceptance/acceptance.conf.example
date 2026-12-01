@@ -123,3 +123,9 @@ PRF8_VMS=20
 RAISE_QUOTA=yes
 EXP_PROJECTS="admin service"      # IAM-03: progetti attesi (aggiungere demo se il deploy lo crea)
 LBA_DATAPLANE=yes             # LBA-03: yes = le risposte HTTP dal VIP sono un controllo; no = solo informative
+
+# Controllo iniziale e gate (preflight.txt): Nova, Neutron, Cinder, Galera, RabbitMQ, Ceph, container.
+# Un problema ferma il collaudo all'avvio (salvo --skip-preflight).
+PREFLIGHT_IGNORE=""           # regex di nomi di container da non controllare (es. '^kolla_toolbox$')
+GATE_WAIT=300                 # attesa massima (s) prima di un test intrusivo o di uno scenario
+VM_BUILD_TIMEOUT=300          # attesa massima (s) perche' una VM di prova diventi ACTIVE
