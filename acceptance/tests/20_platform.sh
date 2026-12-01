@@ -190,6 +190,17 @@ t_CEPH_12() {
 
 ## DAVE
 reg CEPH-13 L2 safe
+# FIX: comando e conteggio dei mapping dm-crypt di CEPH-13
+CEPH13_CMD='echo "## lsblk"; lsblk -rn -o NAME,TYPE,FSTYPE; echo "## dmsetup"; dmsetup ls --target crypt 2>&1 || true'
+ceph13_count() {  # stdin: uscita di CEPH13_CMD -> mapping crypt che contengono un OSD
+  # Si conta il device crypt con dentro BlueStore (FSTYPE ceph_bluestore): vale sia con l'OSD su LVM
+  # (disco -> LV osd-block -> crypt) sia con l'OSD su disco dedicato (disco -> crypt), e non conta
+  # cifrature estranee a Ceph (root o swap cifrati). Un crypt con FSTYPE vuoto (blkid senza dati)
+  # viene contato solo se non ce ne sono di riconosciuti: lo segnala l'info del test.
+  awk '/^## lsblk/{s=1;next} /^## /{s=0}
+       s==1 && $2=="crypt" { if ($3=="ceph_bluestore") b++; else if ($3=="") u++ }
+       END{print (b>0 ? b : u)+0}'
+}
 t_CEPH_13() {
   local n o c k nk
   if [[ ${EXP_OSD_ENCRYPTED:-yes} != yes ]]; then skip "cifratura OSD non prevista (EXP_OSD_ENCRYPTED=no)"; return; fi
@@ -198,8 +209,15 @@ t_CEPH_13() {
   for n in "${NODES[@]}"; do
     evc "osd_di_$n" "ceph osd ls-tree $n"
     o=$(grep -c . <<<"$LAST")
-    evn "$n" mapping_crypt 'lsblk -ln -o NAME,TYPE'
-    c=$(grep -cE '[[:space:]]crypt$' <<<"$LAST")
+    # FIX: conteggio dei mapping dm-crypt che contengono un OSD (ceph13_count), indipendente da LVM o
+    # disco dedicato; dmsetup resta nelle evidenze. Se i mapping sono meno degli OSD si riprova per 120 s:
+    # dopo un riavvio di Docker o del nodo ceph-volume riapre i LUKS solo quando riparte il container OSD.
+    ceph13_crypt() { evn "$n" mapping_crypt "$CEPH13_CMD"; c=$(ceph13_count <<<"$LAST"); [[ $c -ge $o ]]; }
+    if ! ceph13_crypt && [[ $o -gt 0 ]]; then
+      info "$n: mapping dm-crypt ($c) meno degli OSD ($o): riprovo per 120 s"
+      wait_for 120 10 ceph13_crypt
+    fi
+    info "$n: dispositivi crypt (tutti, anche non Ceph): $(awk '/^## lsblk/{f=1;next} /^## /{f=0} f && $2=="crypt"' <<<"$LAST" | grep -c .); usati per il conteggio: $c"
     chk "$n: un mapping dm-crypt per ogni OSD (OSD: $o, crypt: $c)" test "$o" -gt 0 -a "$c" -ge "$o"
     evn "$n" modulo_dmcrypt 'lsmod | grep -c dm_crypt; command -v cryptsetup'
     chk "$n: modulo dm_crypt e cryptsetup presenti" last_has 'cryptsetup'
