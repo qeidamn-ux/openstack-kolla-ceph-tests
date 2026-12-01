@@ -37,36 +37,50 @@ t_E2E_02() {
   local net sub rt vm vol snap left
   fx_member || { set_status ERROR "progetto/utente di prova non creabili"; return; }
   fx_image || { set_status ERROR "immagine non disponibile"; return; }
-  evm rete openstack network create -f value -c id "t-net"; net=$LAST
+  # FIX: risorse con il prefisso del collaudo e registrate per ID (la pulizia gira come admin e per nome
+  # non le troverebbe nel progetto member); attese sullo stato al posto di sleep fissi
+  local t=$P-t
+  evm rete openstack network create -f value -c id "$t-net"; net=$LAST; res_add network "$net"
   chk "rete creata dal tenant" last_rc0
-  evm subnet openstack subnet create --network "$net" --subnet-range 172.31.5.0/24 -f value -c id t-sub; sub=$LAST
-  evm router openstack router create -f value -c id t-rt; rt=$LAST
+  evm subnet openstack subnet create --network "$net" --subnet-range 172.31.5.0/24 -f value -c id "$t-sub"; sub=$LAST; res_add subnet "$sub"
+  evm router openstack router create -f value -c id "$t-rt"; rt=$LAST; res_add router "$rt"
   evm collega openstack router add subnet "$rt" "$sub"
-  evm sg openstack security group create t-sg; evm sgr openstack security group rule create --ingress --protocol icmp t-sg
-  evm sgr22 openstack security group rule create --ingress --protocol tcp --dst-port 22 t-sg
-  evm key openstack keypair create --public-key "$RUN_DIR/key.pub" t-key 2>/dev/null || { fx_key; }
-  evm vm openstack server create --wait --flavor "$FLAVOR_TINY" --image "$FX_IMG" --network "$net" --security-group t-sg --key-name t-key -f value -c id t-vm; vm=$LAST
+  evm sg openstack security group create -f value -c id "$t-sg"; res_add sg "$LAST"
+  evm sgr openstack security group rule create --ingress --protocol icmp "$t-sg"
+  evm sgr22 openstack security group rule create --ingress --protocol tcp --dst-port 22 "$t-sg"
+  evm key openstack keypair create --public-key "$RUN_DIR/key.pub" "$t-key" 2>/dev/null || { fx_key; }
+  evm vm openstack server create --wait --flavor "$FLAVOR_TINY" --image "$FX_IMG" --network "$net" --security-group "$t-sg" --key-name "$t-key" -f value -c id "$t-vm"; vm=$(tail -n1 <<<"$LAST")
   chk "VM creata dal tenant" last_rc0
-  evm stato openstack server show t-vm -f value -c status
+  [[ -n $vm ]] && res_add server "$vm"
+  evm stato openstack server show "$t-vm" -f value -c status
   chk "VM ACTIVE" test "$LAST" == ACTIVE
-  evm vol openstack volume create --size 1 -f value -c id t-vol; vol=$LAST
-  wait_for 60 3 bash -c "[[ \$(OS_USERNAME=$MEMBER_USER OS_PASSWORD=$MEMBER_PASS OS_PROJECT_NAME=$MEMBER_PRJ OS_PROJECT_ID= OS_TENANT_ID= OS_TENANT_NAME= openstack volume show t-vol -f value -c status) == available ]]"
-  evm att openstack server add volume t-vm t-vol; sleep 5
-  evm statovol openstack volume show t-vol -f value -c status
-  chk "volume collegato (in-use)" test "$LAST" == in-use
-  evm det openstack server remove volume t-vm t-vol; sleep 5
-  evm snap openstack volume snapshot create --volume t-vol t-snap; sleep 10
-  evm snapst openstack volume snapshot show t-snap -f value -c status
-  chk "snapshot available" test "$LAST" == available
-  evm d1 openstack volume snapshot delete t-snap; sleep 8
-  evm d2 openstack server delete --wait t-vm
-  evm d3 openstack volume delete t-vol; sleep 5
+  evm vol openstack volume create --size 1 -f value -c id "$t-vol"; vol=$LAST; res_add volume "$vol"
+  chk "volume available" e2e_member_wait volume "$vol" available 60
+  evm att openstack server add volume "$t-vm" "$vol"
+  chk "volume collegato (in-use)" e2e_member_wait volume "$vol" in-use 60
+  evm det openstack server remove volume "$t-vm" "$vol"
+  chk "volume scollegato (available)" e2e_member_wait volume "$vol" available 90
+  evm snap openstack volume snapshot create --volume "$vol" -f value -c id "$t-snap"; snap=$LAST; res_add snapshot "$snap"
+  chk "snapshot available" e2e_member_wait "volume snapshot" "$snap" available 120
+  evm d1 openstack volume snapshot delete "$snap"
+  e2e_member_gone "volume snapshot" "$snap" 120
+  evm d2 openstack server delete --wait "$t-vm"
+  evm d3 openstack volume delete "$vol"
+  e2e_member_gone volume "$vol" 120
   evm d4 openstack router remove subnet "$rt" "$sub"; evm d5 openstack router delete "$rt"
-  evm d6 openstack network delete "$net"; evm d7 openstack keypair delete t-key; evm d8 openstack security group delete t-sg
+  evm d6 openstack network delete "$net"; evm d7 openstack keypair delete "$t-key"; evm d8 openstack security group delete "$t-sg"
   evm resto openstack server list -f value -c Name
   chk "nessuna VM residua" test -z "$LAST"
   evm resto2 openstack volume list -f value -c Name
   chk "nessun volume residuo" test -z "$LAST"
+}
+e2e_member_wait() {  # e2e_member_wait "volume"|"volume snapshot" ID STATO TIMEOUT (come utente member)
+  local kind=$1 id=$2 want=$3 to=$4
+  wait_for "$to" 3 bash -c "[[ \$(OS_USERNAME='$MEMBER_USER' OS_PASSWORD='$MEMBER_PASS' OS_PROJECT_NAME='$MEMBER_PRJ' OS_PROJECT_ID= OS_TENANT_ID= OS_TENANT_NAME= OS_USER_DOMAIN_NAME=\${OS_USER_DOMAIN_NAME:-Default} OS_PROJECT_DOMAIN_NAME=\${OS_PROJECT_DOMAIN_NAME:-Default} OS_PROJECT_DOMAIN_ID= OS_USER_DOMAIN_ID= openstack $kind show '$id' -f value -c status 2>/dev/null) == '$want' ]]"
+}
+e2e_member_gone() {
+  local kind=$1 id=$2 to=$3
+  wait_for "$to" 3 bash -c "! OS_USERNAME='$MEMBER_USER' OS_PASSWORD='$MEMBER_PASS' OS_PROJECT_NAME='$MEMBER_PRJ' OS_PROJECT_ID= OS_TENANT_ID= OS_TENANT_NAME= OS_USER_DOMAIN_NAME=\${OS_USER_DOMAIN_NAME:-Default} OS_PROJECT_DOMAIN_NAME=\${OS_PROJECT_DOMAIN_NAME:-Default} OS_PROJECT_DOMAIN_ID= OS_USER_DOMAIN_ID= openstack $kind show '$id' >/dev/null 2>&1"
 }
 
 reg E2E-03 L4 mut

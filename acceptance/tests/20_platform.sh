@@ -20,10 +20,15 @@ DBQ='docker exec mariadb mysql -uroot -p@@DBPASS@@ -N -e'
 
 reg CEPH-01 L2 safe
 t_CEPH_01() {
-  local m=${#MON_NODES[@]} n=${#NODES[@]} tot up inn
+  local m=${#MON_NODES[@]} n=${#NODES[@]} tot up inn md mq
   evc status 'ceph -s'
   chk "HEALTH_OK" last_has 'health: HEALTH_OK'
-  chk "$m MON in quorum" last_has "mon: $m daemons, quorum"
+  # FIX: MON_NODES arriva solo da lib_topology.sh; senza topologia si cercava "mon: 0 daemons".
+  # Ora: tutti i MON rilevati sono in quorum, e se la topologia c'e' il numero coincide.
+  md=$(sed -nE 's/.*mon: ([0-9]+) daemons, quorum ([^ ]+).*/\1/p' <<<"$LAST" | head -n1)
+  mq=$(sed -nE 's/.*mon: [0-9]+ daemons, quorum ([^ ]+).*/\1/p' <<<"$LAST" | head -n1 | tr ',' '\n' | grep -c .)
+  chk "tutti i MON in quorum (${mq:-?} su ${md:-?})" bash -c '[[ -n $1 && $1 == "$2" ]] && ! grep -q "out of quorum" <<<"$3"' _ "$md" "$mq" "$LAST"
+  (( m > 0 )) && chk "$m MON previsti dalla topologia (rilevati ${md:-?})" test "${md:-x}" == "$m"
   chk "MGR attivo con uno standby" last_eval 'grep -E "mgr:" <<<"$LAST" | grep -q standbys'
   tot=$(sed -nE 's/.*osd: ([0-9]+) osds.*/\1/p' <<<"$LAST" | head -n1)
   up=$(sed -nE 's/.*osds: ([0-9]+) up.*/\1/p' <<<"$LAST" | head -n1)
@@ -80,7 +85,16 @@ reg CEPH-06 L2 safe
 t_CEPH_06() {
   local u
   evc auth_ls "ceph auth ls | sed -E 's/(key: ).*/\\1<omesso>/'"
-  for u in client.glance client.cinder client.cinder-backup client.nova; do
+  # FIX: client.cinder-backup si controlla solo se il backup e' attivo; client.nova solo se esiste
+  # (Kolla usa di default client.cinder anche per Nova: ceph_nova_user = ceph_cinder_user)
+  local users="client.glance client.cinder"
+  if [[ ${HAVE_CINDER_BACKUP:-auto} == auto ]]; then
+    openstack volume service list -f value -c Binary 2>/dev/null | grep -q cinder-backup && HAVE_CINDER_BACKUP=yes || HAVE_CINDER_BACKUP=no
+  fi
+  [[ $HAVE_CINDER_BACKUP == yes ]] && users+=" client.cinder-backup" || info "cinder-backup non attivo: client.cinder-backup non controllato"
+  if cx "ceph auth get client.nova" >/dev/null 2>&1; then users+=" client.nova"
+  else info "client.nova assente: Nova usa client.cinder (default di Kolla, ceph_nova_user)"; fi
+  for u in $users; do
     evc "auth_$u" "ceph auth get $u | sed -E 's/(key = ).*/\\1<omesso>/'"
     chk "$u con profile rbd" last_has 'profile rbd'
   done
@@ -225,11 +239,12 @@ t_HA_03() {
   evn "${NODES[0]}" cluster_status 'docker exec rabbitmq rabbitmqctl cluster_status --formatter json'
   r=$(pyj "len(d['running_nodes'])"); p=$(pyj "len(d.get('partitions') or [])")
   if [[ -n $r ]]; then
-    chk "${#NODES[@]} nodi RabbitMQ in esecuzione (rilevati $r)" num_eq "$r" "${#NODES[@]}"
+    # FIX: RabbitMQ gira sui nodi di controllo, non su tutti (6 e 9 nodi)
+    chk "${#CONTROLS[@]} nodi RabbitMQ in esecuzione (rilevati $r)" num_eq "$r" "${#CONTROLS[@]}"
     chk "nessuna partizione di rete" test "${p:-0}" == 0
   else
     evn "${NODES[0]}" cluster_status_testo 'docker exec rabbitmq rabbitmqctl cluster_status'
-    chk "nodi in esecuzione" test "$(grep -c '^rabbit@' <<<"$(awk '/Running Nodes/{f=1;next}/^$/{f=0}f' <<<"$LAST")")" -ge "${#NODES[@]}"
+    chk "nodi in esecuzione" test "$(grep -c '^rabbit@' <<<"$(awk '/Running Nodes/{f=1;next}/^$/{f=0}f' <<<"$LAST")")" -ge "${#CONTROLS[@]}"
     chk "nessuna partizione" last_not 'partitions detected'
   fi
 }
@@ -294,7 +309,21 @@ reg HA-11 L2 safe
 t_HA_11() {
   local up
   evo cinder_servizi volume service list -f json
+  # FIX: Kolla con Ceph imposta backend_host (es. rbd:volumes): i cinder-volume dei nodi compaiono
+  # come UN servizio condiviso. Si controlla che tutti i servizi cinder-volume siano up.
+  local tot hosts
   up=$(pyj "len([x for x in d if x['Binary']=='cinder-volume' and x['State']=='up'])")
-  chk "cinder-volume attivo su ${#NODES[@]} nodi (rilevati ${up:-0})" num_eq "${up:-0}" "${#NODES[@]}"
+  tot=$(pyj "len([x for x in d if x['Binary']=='cinder-volume'])")
+  hosts=$(pyj "' '.join(x['Host'] for x in d if x['Binary']=='cinder-volume')")
+  info "servizi cinder-volume: $hosts"
+  chk "almeno un cinder-volume attivo" num_ge "${up:-x}" 1
+  chk "tutti i cinder-volume up (${up:-?} su ${tot:-?})" num_eq "${up:-x}" "${tot:-y}"
   chk "backend RBD" last_has 'rbd'
+  # con backend_host condiviso l'API non mostra i singoli nodi: si verifica il container su ciascuno
+  local n
+  for n in "${CONTROLS[@]}"; do
+    evn "$n" cinder_volume "docker ps --filter name=^cinder_volume\$ --format '{{.Names}} {{.Status}}'"
+    chk "$n: container cinder_volume in esecuzione" last_has '^cinder_volume Up'
+    chk "$n: cinder_volume non unhealthy" last_not 'unhealthy'
+  done
 }

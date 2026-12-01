@@ -81,8 +81,10 @@ t_MSK_02() {
   chk "il segmento contiene ${#COMPUTES[@]} host (i nodi compute)" test "$(pyj 'len(d)')" -eq "${#COMPUTES[@]}"
   [[ -n ${MSK_SEG_CREATED:-} ]] && note "segmento os-seg creato dal collaudo e lasciato in esercizio (necessario ai test MSK-07..13)"
   # validazione: la creazione di un secondo segmento con metodo non valido deve essere rifiutata
-  ev_run metodo_errato "segmento con recovery_method non valido" openstack segment create os-bad invalid compute
+  # FIX: nome con il prefisso del collaudo e registrato per la pulizia, se per errore venisse accettato
+  ev_run metodo_errato "segmento con recovery_method non valido" openstack segment create "$P-bad" invalid compute
   chk "metodo non valido rifiutato" last_rc
+  last_rc0 && res_add segment "$P-bad"
   return 0
 }
 
@@ -123,18 +125,25 @@ t_MSK_04() {
   msk_vm d1 "$a"; msk_vm d2 "$a"
   evo vol volume create --size 1 -f value -c id "$P-vdrain"; v=$LAST; res_add volume "$v"
   wait_for 60 3 bash -c "[[ \$(openstack volume show '$v' -f value -c status) == available ]]"
-  evo attach server add volume "$P-d1" "$v"; sleep 5
+  evo attach server add volume "$P-d1" "$v"; vol_wait "$v" in-use 60
   vm_wait_ssh d1 240
   vm_exec d1 "sudo mkfs.ext3 -q /dev/vdb && sudo mkdir -p /mnt/v && sudo mount /dev/vdb /mnt/v && sudo sh -c 'nohup sh -c \"while :; do date +%s >> /mnt/v/io.log; sync; sleep 1; done\" >/dev/null 2>&1 &'" >/dev/null
   sleep 5
   evo disabilita compute service set --disable --disable-reason "collaudo MSK-04" "$a" nova-compute
-  ids=$(openstack server list --host "$a" --all-projects -f value -c ID)
+  # FIX: prima si migravano TUTTE le VM del nodo (anche di altri progetti e SHUTOFF, che non si
+  # migrano a caldo): "left" restava > 0 e in esercizio si spostavano VM non di prova.
+  # Ora si svuotano solo le VM ACTIVE del collaudo; le altre sono elencate in evidenza.
+  ev_run vm_sul_nodo "VM presenti su $a prima dello svuotamento" openstack server list --host "$a" --all-projects -f value -c ID -c Name -c Status
+  ids=$(awk -v p="$P-" 'index($2,p)==1 && $3=="ACTIVE"{print $1}' <<<"$LAST")
+  info "VM non del collaudo su $a (non spostate): $(awk -v p="$P-" 'index($2,p)!=1{print $2"("$3")"}' <<<"$LAST" | tr '\n' ' ')"
+  chk "VM del collaudo da svuotare presenti su $a" test -n "$ids"
   errs=0
   for i in $ids; do openstack server migrate --live-migration "$i" >/dev/null 2>&1 || errs=$((errs+1)); done
   wait_for 600 5 bash -c "[[ -z \$(openstack server list --host '$a' --all-projects -f value -c ID -c Status | grep -E 'MIGRATING') ]]"
-  left=$(openstack server list --host "$a" --all-projects -f value -c ID | wc -l)
+  left=0; [[ -n $ids ]] && left=$(openstack server list --host "$a" --all-projects -f value -c ID | grep -cxF "$ids")
   evo riabilita compute service set --enable "$a" nova-compute
-  chk "nessuna VM resta su $a" test "$left" -eq 0
+  chk "richieste di migrazione accettate (rifiutate: $errs)" test "$errs" -eq 0
+  chk "nessuna VM del collaudo resta su $a (restano: $left)" test "$left" -eq 0
   evo errori server list --all-projects --status ERROR -f value -c Name
   chk "nessuna VM in errore" last_not "$P-"
   sleep 3

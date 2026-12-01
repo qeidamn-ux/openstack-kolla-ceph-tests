@@ -126,7 +126,12 @@ def valuta(insieme, richiesti_pass=True):
     if inc:
         return "INCOMPLETO", "non ancora verificati: " + ", ".join(f'{r["id"]} ({STATI[r["stato"]]})' for r in inc)
     return "SUPERATO", f"{len(pas)} test in PASS"
-l13 = [r for r in rows if lvl(r) <= 3 and r["id"] not in DEBITO and not r["id"].startswith("LBA")
+# FIX: Octavia era sempre escluso da C1, anche quando installato. Ora si esclude solo se "non portato",
+# cioe' se nessun test LBA e' stato eseguito davvero (tutti SKIP o NOTRUN). Un LBA in SKIP per scelta
+# del provider (LBA-04 con OVN: nessuna amphora) resta fuori anche con Octavia installato.
+octavia_portato = any(r["id"].startswith("LBA") and r["stato"] not in ("SKIP", "NOTRUN") for r in rows)
+l13 = [r for r in rows if lvl(r) <= 3 and r["id"] not in DEBITO
+       and (not r["id"].startswith("LBA") or (octavia_portato and r["stato"] != "SKIP"))
        and "man" != r["classe"] and r["stato"] != "LIMITE"]
 l13_lba = [r for r in rows if r["id"].startswith("LBA")]
 criteri = []

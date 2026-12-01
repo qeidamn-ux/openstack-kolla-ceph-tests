@@ -164,8 +164,13 @@ sc_node_down() {
   evo abilita compute service set --enable "$T" nova-compute
   # FIX: last_rc0 leggeva il codice dell'ultimo ev_run (compute service set), non dell'attesa
   chk "nova-compute di $T up" wait_for 120 5 bash -c "openstack compute service list --service nova-compute -f value -c Host -c State | grep -q '^$T up'"
+  # FIX: si cercano solo i domini delle VM evacuate (n1..n3). Prima bastava una VM qualsiasi
+  # rimasta su $T dai test precedenti (la pulizia e' a fine esecuzione) per dare FAIL.
+  local inst_ev=""
+  for v in n1 n2 n3; do inst_ev+="$(openstack server show "$P-$v" -f value -c OS-EXT-SRV-ATTR:instance_name 2>/dev/null) "; done
   evn "$T" virsh "docker exec nova_libvirt virsh list --all --name"
-  chk "nessuna VM doppia su $T (domini evacuati rimossi)" last_not "instance-"
+  info "domini delle VM evacuate: $inst_ev"
+  chk "nessuna VM doppia su $T (domini evacuati rimossi)" bash -c 'for i in $1; do grep -qx "$i" <<<"$2" && exit 1; done; [[ -n ${1// /} ]]' _ "$inst_ev" "$LAST"
   evc salute "ceph health"; chk "Ceph di nuovo in HEALTH_OK" last_has '^HEALTH_OK'
   share_ev CEPH-11 HA-08
   use_test CEPH-11; chk "recovery completa al ritorno (HEALTH_OK)" last_has '^HEALTH_OK'

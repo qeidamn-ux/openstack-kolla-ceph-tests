@@ -82,8 +82,9 @@ t_OVN_06() {
   vm_wait_ssh ea 240
   ipb=$(vm_ip eb)
   ev_run ping_ea_eb "ping da ea ($a) a eb ($b)" vm_exec ea "ping -c 10 $ipb"
-  loss=$(grep -Eo '[0-9]+% packet loss' <<<"$LAST" | tr -d '%a-z ')
-  chk "ping tra VM su nodi diversi senza perdite" test "${loss:-100}" -eq 0
+  # FIX: "12.5% packet loss" veniva letto come 5; e "test -eq" non accetta decimali
+  loss=$(grep -Eo '[0-9]+([.][0-9]+)?% packet loss' <<<"$LAST" | grep -Eo '^[0-9.]+' | tail -n1)
+  chk "ping tra VM su nodi diversi senza perdite (${loss:-?}%)" num_eq "${loss:-100}" 0
   evn "$a" geneve 'docker exec openvswitch_vswitchd ovs-vsctl show | grep -c geneve'
   chk "tunnel Geneve presenti sul nodo $a" num_ge "${LAST:-0}" 1
   ev_run ping_eb_ea "ping inverso eb -> ea" vm_exec eb "ping -c 5 $(vm_ip ea)"
@@ -168,6 +169,14 @@ t_OVN_10() {
 
   chk "rete esterna esistente con subnet ($nid)" test -n "$sid"
   chk "CIDR esterno rilevato ($cidr)" test -n "$cidr"
+  # FIX: il catalogo chiede anche "configurazione provider valida", che non veniva controllata
+  evo ext_rete network show "$nid" -f json
+  chk "rete esterna (router:external)" test "$(pyj "bool(d.get('router:external') or d.get('is_router_external'))")" == True
+  chk "tipo provider flat o vlan ($(pyj "d.get('provider:network_type')"))" test "$(pyj "d.get('provider:network_type') in ('flat','vlan')")" == True
+  chk "physnet impostata ($(pyj "d.get('provider:physical_network')"))" test "$(pyj "bool(d.get('provider:physical_network'))")" == True
+  evo ext_subnet subnet show "$sid" -f json
+  chk "subnet esterna con gateway ($(pyj "d.get('gateway_ip')"))" test "$(pyj "bool(d.get('gateway_ip'))")" == True
+  chk "subnet esterna con allocation pool" test "$(pyj "bool(d.get('allocation_pools'))")" == True
 }
 
 reg OVN-11 L3 mut ext
@@ -222,26 +231,34 @@ t_BLK_03() {
 
 reg BLK-04 L3 mut
 t_BLK_04() {
-  local before after dev c1 c2
+  local before dev dev2 c1 c2
   [[ -n ${V1:-} ]] || t_BLK_02
   vm_ensure t1 --host "${NODES[0]}" || { chk "VM" false; return; }
   vm_wait_ssh t1 240
-  before=$(vm_exec t1 'ls /dev/vd?' | tr '\n' ' ')
+  vol_wait "$V1" available 60
+  before=$(vm_disks t1)
   evo attach server add volume "$P-t1" "$V1"
-  wait_for 60 3 bash -c "[[ \$(openstack volume show '$V1' -f value -c status) == in-use ]]"
-  chk "volume in-use" test "$(openstack volume show "$V1" -f value -c status)" == in-use
-  sleep 3
-  after=$(vm_exec t1 'ls /dev/vd?' | tr '\n' ' ')
-  dev=$(comm -13 <(tr ' ' '\n' <<<"$before" | sort) <(tr ' ' '\n' <<<"$after" | sort) | head -n1)
+  chk "volume in-use" vol_wait "$V1" in-use 60
+  # FIX: il device compare nella VM qualche secondo dopo "in-use": lo si attende invece di sleep 3
+  wait_for 30 2 vm_has_new_disk t1 "$before"; dev=$(vm_new_disk t1 "$before")
   [[ -n $dev ]] || { chk "device del volume visibile nella VM" false; return; }
-  ev_run scrivi "scrittura sul volume ($dev)" vm_exec t1 "sudo mkfs.ext3 -q $dev && sudo mkdir -p /mnt/v && sudo mount $dev /mnt/v && echo os-dato | sudo tee /mnt/v/f >/dev/null && sync && md5sum /mnt/v/f && sudo umount /mnt/v"
+  # FIX: scrittura e rilettura a blocchi (dd), senza filesystem: non dipende da mkfs.ext3 nell'immagine
+  ev_run scrivi "scrittura sul volume ($dev)" vm_exec t1 "dd if=/dev/urandom of=/tmp/os-dato bs=64k count=16 2>/dev/null && sudo dd if=/tmp/os-dato of=$dev bs=64k conv=fsync 2>/dev/null && md5sum /tmp/os-dato"
   c1=$(awk '{print $1}' <<<"$LAST"); chk "scrittura riuscita" last_rc0
-  evo stacca server remove volume "$P-t1" "$V1"; sleep 5
-  evo riattacca server add volume "$P-t1" "$V1"; sleep 5
-  ev_run rileggi "rilettura dopo il ricollegamento" vm_exec t1 "sudo mount $dev /mnt/v && md5sum /mnt/v/f && sudo umount /mnt/v"
+  evo stacca server remove volume "$P-t1" "$V1"
+  # FIX: prima sleep 5: se il distacco non era finito il riattacco falliva ("volume in-use")
+  chk "volume di nuovo available dopo il distacco" vol_wait "$V1" available 90
+  before=$(vm_disks t1)
+  evo riattacca server add volume "$P-t1" "$V1"
+  chk "volume di nuovo in-use" vol_wait "$V1" in-use 60
+  wait_for 30 2 vm_has_new_disk t1 "$before"; dev2=$(vm_new_disk t1 "$before")
+  # FIX: dopo il riattacco il device puo' cambiare nome (es. /dev/vdc): si usa quello nuovo
+  info "device prima: $dev, dopo il riattacco: ${dev2:-nessuno}"
+  ev_run rileggi "rilettura dopo il ricollegamento (${dev2:-?})" vm_exec t1 "sudo dd if=${dev2:-$dev} bs=64k count=16 2>/dev/null | md5sum"
   c2=$(awk '{print $1}' <<<"$LAST")
   chk "il dato resta (checksum $c1)" test -n "$c1" -a "$c1" == "$c2"
-  evo stacca2 server remove volume "$P-t1" "$V1"; sleep 5
+  evo stacca2 server remove volume "$P-t1" "$V1"
+  vol_wait "$V1" available 90
 }
 
 reg BLK-05 L3 mut
@@ -443,9 +460,11 @@ t_SEC_05() {
   wait_for 120 3 bash -c "[[ \$(openstack volume show '$v' -f value -c status) == available ]]"
   chk "volume cifrato creato" test "$(openstack volume show "$v" -f value -c status)" == available
   vm_ensure t1 --host "${NODES[0]}" || return
-  evo attach server add volume "$P-t1" "$v"; sleep 6
-  chk "volume cifrato collegabile" test "$(openstack volume show "$v" -f value -c status)" == in-use
+  evo attach server add volume "$P-t1" "$v"
+  # FIX: attesa dello stato invece di sleep 6 (l'attach di un volume cifrato richiede piu' tempo)
+  chk "volume cifrato collegabile" vol_wait "$v" in-use 120
   evo stacca server remove volume "$P-t1" "$v"
+  vol_wait "$v" available 90
 }
 ## DAVE
 
@@ -576,15 +595,23 @@ t_LBA_03() {
   # informativa e non fanno fallire il test.
   ev_run membri_stato "stato membri dopo health monitor" openstack loadbalancer member list "$P-p1"
   chk "due membri ONLINE" test "$(grep -c ONLINE <<<"$LAST")" -ge 2
+  # FIX: le richieste partivano dai membri stessi (w1 -> VIP -> w1 e' un hairpin, che OVN gestisce
+  # solo con hairpin_snat) e l'esito non contava: il LB poteva non inoltrare nulla e il test passava.
+  # Ora un client separato (lbc, non membro) fa 10 richieste; con LBA_DATAPLANE=no resta informativo.
   names=""
-  for i in w1 w2; do
-    ev_run "vip_da_$i" "richieste HTTP al VIP da $i" vm_exec "$i" \
-      "for k in 1 2; do http_proxy= https_proxy= all_proxy= no_proxy='*' wget -O- -T 4 http://$vip/; done 2>&1"
-    names+="$LAST"$'\n'
-  done
-  names=$(grep -v '^[[:space:]]*$' <<<"$names" | sort -u)
+  if vm_up lbc --host "${NODES[2]:-${NODES[0]}}" && vm_wait_ssh lbc 240; then
+    ev_run vip_da_client "10 richieste HTTP al VIP da lbc (non membro)" vm_exec lbc \
+      "for k in 1 2 3 4 5 6 7 8 9 10; do http_proxy= https_proxy= all_proxy= no_proxy='*' wget -q -O- -T 4 http://$vip/; done 2>&1"
+    names=$LAST
+  fi
+  vm_down lbc
   echo "$names" >"$T_DIR/${T_ID}_risposte.txt"; echo "$T_DIR/${T_ID}_risposte.txt" >>"$T_DIR/files.lst"
-  note "risposte HTTP dal VIP (informativo, non bloccante): $(grep -c . <<<"$names")"
+  if [[ ${LBA_DATAPLANE:-yes} == yes ]]; then
+    chk "il VIP risponde via HTTP al client" bash -c 'grep -q "w[12]" <<<"$1"' _ "$names"
+    chk "risposte da entrambi i membri (w1 e w2)" bash -c 'grep -q "w1" <<<"$1" && grep -q "w2" <<<"$1"' _ "$names"
+  else
+    note "LBA_DATAPLANE=no: risposte HTTP solo informative ($(grep -c 'w[12]' <<<"$names") su 10)"
+  fi
   # DAVE: libera subito le VM di prova: restare vive fino alla cleanup finale
   # puo' far fallire la creazione dell'osservatore MSK-03 sullo stesso compute.
   # FIX: LBA-05 interroga il VIP via FIP dal client esterno: se deve farlo, i backend servono ancora

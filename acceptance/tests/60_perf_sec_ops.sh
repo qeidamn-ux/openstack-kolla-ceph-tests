@@ -204,19 +204,28 @@ t_SCR_05() {
 
 reg SCR-06 L4 mut
 t_SCR_06() {
-  local ip_a net2 sub2 h
+  local ip_a net2 sub2 vm2 ip_b h
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   fx_member || { set_status ERROR "progetto di prova non creabile"; return; }
   vm_ensure ea --host "${NODES[0]}" || { chk "VM admin non disponibile" false; return; }
   vm_wait_ssh ea 240; ip_a=$(vm_ip ea)
-  evm net2 openstack network create -f value -c id t-net2; net2=$LAST
-  evm sub2 openstack subnet create --network "$net2" --subnet-range 172.31.77.0/24 t-sub2 -f value -c id; sub2=$LAST
-  evm vm2 openstack server create --wait --flavor "$FLAVOR_TINY" --image "$FX_IMG" --network "$net2" -f value -c id t-vm2
+  # FIX: nomi con prefisso e risorse registrate; IP reale della VM (prima 172.31.77.3 fisso) e un
+  # controllo positivo: la VM deve rispondere dalla SUA rete, altrimenti il 100% di perdita non prova
+  # l'isolamento ma solo che la VM non e' raggiungibile
+  evm net2 openstack network create -f value -c id "$P-t-net2"; net2=$LAST; res_add network "$net2"
+  evm sub2 openstack subnet create --network "$net2" --subnet-range 172.31.77.0/24 "$P-t-sub2" -f value -c id; sub2=$LAST; res_add subnet "$sub2"
+  evm vm2 openstack server create --wait --flavor "$FLAVOR_TINY" --image "$FX_IMG" --network "$net2" -f value -c id "$P-t-vm2"; vm2=$(tail -n1 <<<"$LAST")
   chk "VM del secondo progetto creata" last_rc0
-  h=$(openstack server show t-vm2 -f value -c 'OS-EXT-SRV-ATTR:host' 2>/dev/null)
-  ev_run da_a_b "ping dal progetto admin verso la VM dell'altro progetto" vm_exec ea "ping -c 3 -W 2 172.31.77.3"
+  [[ -n $vm2 ]] && res_add server "$vm2"
+  ip_b=$(openstack server show "$vm2" -f value -c addresses 2>/dev/null | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n1)
+  h=$(openstack server show "$vm2" -f value -c 'OS-EXT-SRV-ATTR:host' 2>/dev/null)
+  info "VM del secondo progetto: ${ip_b:-?} su ${h:-?}"
+  wait_for 120 5 bash -c "openstack console log show '$vm2' 2>/dev/null | grep -q 'login:'"
+  ev_run controllo_positivo "ping verso ${ip_b:-?} dalla sua rete (namespace ovnmeta)" vm_ping_from_ns "$h" "$ip_b" "$net2" -c 3 -W 2
+  chk "la VM del secondo progetto risponde nella propria rete" last_has ' 0% packet loss|[1-3] received'
+  ev_run da_a_b "ping dal progetto admin verso ${ip_b:-?}" vm_exec ea "ping -c 3 -W 2 ${ip_b:-172.31.77.3}"
   chk "nessuna comunicazione tra i progetti" last_has '100% packet loss|Network is unreachable|unreachable'
-  evm d1 openstack server delete --wait t-vm2; evm d2 openstack network delete "$net2"
+  evm d1 openstack server delete --wait "$vm2"; evm d2 openstack network delete "$net2"
 }
 
 ## DAVE
@@ -236,15 +245,22 @@ t_SCR_08() {
   manual "Confrontare l'elenco dei pacchetti aggiornabili (allegato) e la configurazione dei nodi con la baseline di hardening concordata; indicare gli scostamenti accettati."
 }
 
+scr09_count_cmd() { echo "grep -rEhi 'authentication failure|failed to authenticate|Could not find user|The request you have made requires authentication' \$(docker volume inspect kolla_logs -f '{{.Mountpoint}}')/keystone 2>/dev/null | wc -l"; }
 reg SCR-09 L4 mut
 t_SCR_09() {
   local n found=0
+  declare -gA SCR09_BEFORE=()
+  for n in "${NODES[@]}"; do SCR09_BEFORE[$n]=$(nx "$n" "$(scr09_count_cmd)" 2>/dev/null); is_num "${SCR09_BEFORE[$n]}" || unset 'SCR09_BEFORE[$n]'; done
   ev_run login_ko "login Keystone con password errata" bash -c "OS_PASSWORD=sbagliata_$RANDOM openstack token issue"
   chk "login rifiutato" last_rc
   sleep 3
+  # FIX: prima bastava un vecchio errore di login nei log; ora si conta quante righe compaiono DOPO il
+  # tentativo (conteggio prima/dopo su ogni nodo)
   for n in "${NODES[@]}"; do
-    evn "$n" "log_$n" "grep -rEi 'authentication failure|failed to authenticate|Could not find user|The request you have made requires authentication' \$(docker volume inspect kolla_logs -f '{{.Mountpoint}}')/keystone 2>/dev/null | tail -n 5"
-    [[ -n $LAST ]] && found=1
+    [[ -n ${SCR09_BEFORE[$n]:-} ]] || continue
+    evn "$n" "log_$n" "$(scr09_count_cmd)"
+    info "$n: righe di errore di autenticazione prima ${SCR09_BEFORE[$n]}, dopo ${LAST:-?}"
+    is_num "$LAST" && (( LAST > SCR09_BEFORE[$n] )) && found=1
   done
   chk "l'evento compare nei log di Keystone" test "$found" -eq 1
 }

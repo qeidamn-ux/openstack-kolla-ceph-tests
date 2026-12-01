@@ -380,7 +380,8 @@ vm_down() { openstack server delete --wait "$P-$1" >/dev/null 2>&1; unset 'VM_IP
 # esecuzione dentro la VM, dal namespace ovnmeta dell'hypervisor che la ospita
 vm_exec() {  # vm_exec NOME "comando"  [rete-id]
   local n=$1 cmd=$2 netid=${3:-$FX_NETID} h ip u
-  h=$(vm_host "$n"); ip=$(vm_ip "$n"); u=${VM_USER[$n]:-$FX_IMGUSER}
+  # FIX: vm_ip chiamata in $(...) riempiva la cache in una subshell, quindi la cache non serviva mai
+  h=$(vm_host "$n"); vm_ip "$n" >/dev/null; ip=${VM_IPC[$n]:-}; u=${VM_USER[$n]:-$FX_IMGUSER}
   [[ -n $h && -n $ip ]] || return 3
   if [[ -z ${KEY_ON_HOST[$h]:-} ]]; then
     if [[ -n ${SELF:-} && $h == "$SELF" ]]; then cp "$RUN_DIR/key" "/tmp/$P-key"
@@ -393,6 +394,12 @@ vm_ping_from_ns() { # ping dal namespace ovnmeta (senza ssh) verso l'IP di una V
   local h=$1 ip=$2 netid=${3:-$FX_NETID}; shift 3
   nx "$h" "ip netns exec ovnmeta-$netid ping $* $ip"
 }
+# FIX: attese sullo stato dei volumi invece di sleep fissi (BLK-04, SEC-05, E2E-02, MSK-04)
+vol_wait() { local v=$1 want=$2 to=${3:-120}; wait_for "$to" 3 bash -c "[[ \$(openstack volume show '$v' -f value -c status 2>/dev/null) == '$want' ]]"; }
+snap_wait() { local v=$1 want=$2 to=${3:-120}; wait_for "$to" 3 bash -c "[[ \$(openstack volume snapshot show '$v' -f value -c status 2>/dev/null) == '$want' ]]"; }
+vm_disks() { vm_exec "$1" 'ls /dev/vd? 2>/dev/null' | sort; }
+vm_new_disk() { comm -13 <(printf '%s\n' "$2") <(vm_disks "$1") | grep . | head -n1; }   # vm_new_disk NOME "elenco prima"
+vm_has_new_disk() { [[ -n $(vm_new_disk "$1" "$2") ]]; }
 vm_wait_ssh() { local n=$1 to=${2:-240}; wait_for "$to" 5 vm_exec "$n" true; }
 vm_wait_status() { local n=$1 want=$2 to=${3:-300}; wait_for "$to" 3 bash -c "[[ \$(openstack server show '$P-$n' -f value -c status) == '$want' ]]"; }
 

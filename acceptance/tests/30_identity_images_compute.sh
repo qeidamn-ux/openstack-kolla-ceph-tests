@@ -87,7 +87,8 @@ reg IAM-03 L3 safe
 t_IAM_03() {
   local p
   evo progetti project list -f value -c Name
-  for p in admin service demo; do chk "progetto $p presente" last_has "^$p\$"; done
+  # FIX: "demo" esiste solo se il deploy lo crea: elenco configurabile (EXP_PROJECTS)
+  for p in ${EXP_PROJECTS:-admin service}; do chk "progetto $p presente" last_has "^$p\$"; done
   evo assegnazioni role assignment list --names
   chk "il ruolo admin e' assegnato" last_has 'admin'
 }
@@ -216,11 +217,12 @@ t_CMP_03() {
   if openstack resource provider list -f value -c uuid >/dev/null 2>&1; then
     evo provider resource provider list -f json
     chk "almeno ${#COMPUTES[@]} resource provider" test "$(pyj "len(d)")" -ge "${#COMPUTES[@]}"
+    # FIX: prima si accettava qualsiasi "reserved" > 0 (anche DISK_GB/VCPU) e solo dell'ultimo provider
     for u in $(pyj "' '.join(x['uuid'] for x in d)"); do
       evo "inventario_${u:0:8}" resource provider inventory list "$u" -f json
+      chk "provider ${u:0:8}: MEMORY_MB con riserva > 0" test "$(pyj "[int(x.get('reserved') or 0) for x in d if x.get('resource_class')=='MEMORY_MB'][0] > 0")" == True
     done
-    info "verificare in evidenza: MEMORY_MB reserved e allocation_ratio come configurati"
-    chk "inventario MEMORY_MB con riserva > 0" last_has '"reserved": [1-9]'
+    info "verificare in evidenza: allocation_ratio come configurati"
   else
     placement=$(openstack endpoint list --service placement --interface internal -f value -c URL 2>/dev/null | head -n1)
     placement=${placement%/}
@@ -232,7 +234,7 @@ t_CMP_03() {
     first=""; for first in $u; do break; done
     if [[ -n $first ]]; then
       ev_run "inventario_${first:0:8}" "placement: inventories $first (API)" curl -sf -H "X-Auth-Token: $tok" -H "OpenStack-API-Version: placement 1.12" "$placement/resource_providers/$first/inventories"
-      chk "inventario MEMORY_MB con riserva > 0" last_has '"reserved": [1-9]'
+      chk "inventario MEMORY_MB con riserva > 0" test "$(pyj "int(d.get('inventories',{}).get('MEMORY_MB',{}).get('reserved',0)) > 0")" == True
     else
       chk "inventario MEMORY_MB con riserva > 0" false
     fi
@@ -429,7 +431,8 @@ t_GPU_04() {
   chk "nodo GPU in un host aggregate dedicato" last_has "$GPU_NODE"
   evo provider resource provider list --name "$GPU_NODE" -f value -c uuid
   evo inventario resource provider inventory list "$LAST"
-  chk "lo scheduler vede $GPU_COUNT dispositivi PCI" last_eval 'grep -E "PCI|CUSTOM" <<<"$LAST" | grep -Eq "'"$GPU_COUNT"'"'
+  # FIX: prima bastava una cifra qualsiasi uguale a GPU_COUNT in una riga PCI/CUSTOM
+  chk "lo scheduler vede $GPU_COUNT dispositivi PCI" bash -c 'grep -E "PCI|CUSTOM" <<<"$1" | grep -Eq "(^|[^0-9])$2([^0-9]|\$)"' _ "$LAST" "$GPU_COUNT"
 }
 
 reg GPU-05 L3 mut gpu bm
@@ -464,8 +467,11 @@ t_GPU_07() {
   gpu_ready || return
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   vm_ensure gmig --flavor "$GPU_FLAVOR" --host "$GPU_NODE" --image "$FX_IMG" || { chk "creazione VM GPU" false; return; }
-  evo live_migration server migrate --live-migration "$P-gmig"
-  chk "live migration rifiutata con errore" last_rc
+  # FIX: l'API accetta la richiesta (202) e la migrazione fallisce dopo: si verifica che la VM resti sull'host
+  local h0; h0=$(vm_host gmig)
+  evo live_migration server migrate --live-migration --wait "$P-gmig"
+  wait_for 120 5 bash -c "[[ \$(openstack server show '$P-gmig' -f value -c status) != MIGRATING ]]"
+  chk "live migration non eseguita (VM ancora su $h0)" test "$(vm_host gmig)" == "$h0"
   evo stato server show "$P-gmig" -f value -c status
   chk "la VM resta ACTIVE" test "$LAST" == ACTIVE
   note "limite del passthrough PCI: nessuna live migration con GPU assegnata (da riportare nel verbale)"

@@ -67,10 +67,12 @@ t_HW_04() {
   for n in "${NODES[@]}"; do
     evn "$n" hostname 'hostname; hostname -s; getent hosts '"${NODES[*]}"
     chk "$n: hostname breve (senza dominio)" last_eval '[[ "$(head -n1 <<<"$LAST")" == "'"$n"'" ]]'
-    cur=$(tail -n +3 <<<"$LAST" | sort)   # dalla 3a riga: salta hostname e hostname -s
+    # FIX: si escludono le righe di loopback (127.0.1.1 nodeXX di Ubuntu, diversa su ogni nodo) e si
+    # cerca il nome come parola intera solo nelle righe di getent, non in quelle di hostname
+    cur=$(tail -n +3 <<<"$LAST" | grep -v '^127\.' | sort)
     [[ -z $ref ]] && ref=$cur
     chk "$n: risoluzione dei nomi identica agli altri nodi" test "$cur" == "$ref"
-    for m in "${NODES[@]}"; do chk "$n: risolve $m" last_has "$m"; done
+    for m in "${NODES[@]}"; do chk "$n: risolve $m (indirizzo non di loopback)" bash -c 'grep -qw -- "$1" <<<"$2"' _ "$m" "$cur"; done
   done
 }
 
@@ -207,8 +209,9 @@ t_NET_06() {
     if ! nx "$p" 'command -v iperf3' >/dev/null 2>&1; then skip "iperf3 non installabile sui nodi"; return; fi
     nx "$p" 'pkill iperf3; nohup iperf3 -s -1 -D >/dev/null 2>&1'; sleep 2
     evn "$n" "iperf_$p" "iperf3 -c $ipx -P 4 -t 10"
-    g=$(awk '/\[SUM\].*receiver/{print $6; u=$7} END{}' <<<"$LAST")
-    [[ -z $g ]] && g=$(awk '/\[SUM\]/{v=$6} END{print v}' <<<"$LAST")
+    # FIX: l'unita' ($7) era ignorata: "940 Mbits/sec" valeva 940 Gbit/s. Ora si converte in Gbit/s.
+    g=$(awk 'function gb(v,u){ if(u~/^Kbits/) return v/1e6; if(u~/^Mbits/) return v/1e3; if(u~/^bits/) return v/1e9; return v }
+             /\[SUM\].*receiver/{r=gb($6,$7)} /\[SUM\]/{l=gb($6,$7)} END{ if(r!="") printf "%.2f", r; else if(l!="") printf "%.2f", l }' <<<"$LAST")
     metric "banda_${n}_${p}" "${g:-0}" "Gbit/s"
     chk_hw "$n -> $p: banda vicina a ${EXP_LINK_GBPS} Gb/s (>= 80%)" num_ge "${g:-0}" "$(awk -v e="$EXP_LINK_GBPS" 'BEGIN{print e*0.8}')"
   done
