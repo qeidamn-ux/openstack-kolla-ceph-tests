@@ -57,9 +57,15 @@ t_E2E_02() {
   evm vol openstack volume create --size 1 -f value -c id "$t-vol"; vol=$LAST; res_add volume "$vol"
   chk "volume available" e2e_member_wait volume "$vol" available 60
   evm att openstack server add volume "$t-vm" "$vol"
-  chk "volume collegato (in-use)" e2e_member_wait volume "$vol" in-use 60
-  evm det openstack server remove volume "$t-vm" "$vol"
-  chk "volume scollegato (available)" e2e_member_wait volume "$vol" available 90
+  # FIX: se il collegamento falliva, lo scollegamento veniva rifiutato (400) ma il volume era comunque
+  # "available" e il controllo risultava OK. Ora si scollega solo un volume collegato e conta l'esito del comando.
+  if chk "volume collegato (in-use)" e2e_member_wait volume "$vol" in-use 60; then
+    evm det openstack server remove volume "$t-vm" "$vol"
+    chk "richiesta di scollegamento accettata" last_rc0
+    chk "volume scollegato (available)" e2e_member_wait volume "$vol" available 90
+  else
+    info "scollegamento non provato: il volume non risulta collegato"
+  fi
   evm snap openstack volume snapshot create --volume "$vol" -f value -c id "$t-snap"; snap=$LAST; res_add snapshot "$snap"
   chk "snapshot available" e2e_member_wait "volume snapshot" "$snap" available 120
   evm d1 openstack volume snapshot delete "$snap"

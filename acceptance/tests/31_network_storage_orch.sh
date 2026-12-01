@@ -81,6 +81,9 @@ t_OVN_06() {
   vm_ensure ea --host "$a"; vm_ensure eb --host "$b"
   vm_wait_ssh ea 240
   ipb=$(vm_ip eb)
+  # FIX: subito dopo un reconfigure (OVN-12) i primi pacchetti si perdono mentre ARP e flussi OVN si
+  # ripopolano: si attende la prima risposta (fino a 30 s) e solo dopo si misura la perdita
+  ev_run ping_avvio "attesa della prima risposta da eb" vm_exec ea "for i in \$(seq 1 30); do ping -c 1 -W 1 $ipb >/dev/null && { echo \"prima risposta dopo \$i tentativi\"; exit 0; }; done; echo 'nessuna risposta in 30 tentativi'"
   ev_run ping_ea_eb "ping da ea ($a) a eb ($b)" vm_exec ea "ping -c 10 $ipb"
   # FIX: "12.5% packet loss" veniva letto come 5; e "test -eq" non accetta decimali
   loss=$(grep -Eo '[0-9]+([.][0-9]+)?% packet loss' <<<"$LAST" | grep -Eo '^[0-9.]+' | tail -n1)

@@ -532,6 +532,29 @@ hc_rabbit() {
   if [[ $r == "${#CONTROLS[@]}" && ${p:-0} == 0 ]]; then echo "OK|RabbitMQ: $r nodi in esecuzione, nessuna partizione"
   else echo "KO|RabbitMQ: nodi in esecuzione ${r:-?} (attesi ${#CONTROLS[@]}), partizioni ${p:-?}"; fi
 }
+# FIX: un nodo RabbitMQ puo' risultare nel cluster senza la copia locale di una coda stream (es. dopo un suo
+# fermo le code ricreate restano solo sugli altri nodi): i servizi di quel nodo falliscono con "stream queue
+# 'compute_fanout' ... does not have a running replica on the local node" e restano in riconnessione, e le
+# richieste che arrivano a quel nodo si fermano. Ogni stream deve avere una copia in linea su ogni nodo; per le
+# code quorum una copia mancante riduce solo la ridondanza e viene riportata senza fermare il collaudo.
+hc_rabbit_queues() {
+  local out res tot nbad det nq
+  out=$(nx "${CONTROLS[0]}" "docker exec rabbitmq rabbitmqctl cluster_status --formatter json; echo; docker exec rabbitmq rabbitmqctl list_queues name type members online --formatter json -q" 2>/dev/null)
+  res=$(python3 -c '
+import json,sys
+dec=json.JSONDecoder(); t=sys.stdin.read().strip(); cs,k=dec.raw_decode(t); qs,_=dec.raw_decode(t[k:].strip())
+nodes=set(cs["running_nodes"]); short=lambda xs: ",".join(sorted(x.split("@")[-1] for x in xs))
+st=[q for q in qs if q.get("type")=="stream"]; bad=[]; qlow=0
+for q in qs:
+    miss=nodes-(set(q.get("members") or []) & set(q.get("online") or []))
+    if q.get("type")=="stream" and miss: bad.append("%s (manca su %s)" % (q["name"], short(miss)))
+    elif q.get("type")=="quorum" and miss: qlow+=1
+print(len(st), len(bad), qlow, "; ".join(bad[:5]))' <<<"$out" 2>/dev/null)
+  read -r tot nbad nq det <<<"$res"
+  if [[ -z $tot ]]; then echo "KO|RabbitMQ: elenco delle code non leggibile"
+  elif (( nbad == 0 )); then echo "OK|RabbitMQ: $tot code stream con una copia su ogni nodo (code quorum con ridondanza ridotta: $nq)"
+  else echo "KO|RabbitMQ: $nbad code stream senza copia su qualche nodo: $det"; fi
+}
 hc_ceph() {
   [[ ${CEPH_MODE:-none} == none ]] && { echo "KO|Ceph: client non disponibile"; return; }
   local h; h=$(cx "ceph health" 2>/dev/null | tail -n1)
@@ -545,7 +568,7 @@ hc_containers() {  # container unhealthy, fermi o in riavvio su ogni nodo (PREFL
     [[ -z $bad ]] && echo "OK|container su $n: $(grep -c . <<<"$out") senza problemi" || echo "KO|container su $n: $bad"
   done
 }
-hc_all()  { hc_os_services; hc_galera; hc_rabbit; hc_ceph; hc_containers; }
+hc_all()  { hc_os_services; hc_galera; hc_rabbit; hc_rabbit_queues; hc_ceph; hc_containers; }
 hc_gate() { hc_os_services; hc_ceph; }   # versione rapida prima di intrusivi e scenari
 compute_up() { openstack compute service list --service nova-compute --host "$1" -f value -c Status -c State 2>/dev/null | grep -q '^enabled up$'; }
 ## DAVE

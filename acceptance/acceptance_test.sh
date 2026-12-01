@@ -249,7 +249,7 @@ preflight() {
   export CEPH_MODE
   [[ $CEPH_MODE == none ]] || { ceph_health_ok || { (( NOGATE )) && warn "Ceph non e' in HEALTH_OK" || die "Ceph non e' in HEALTH_OK all'avvio (usare --no-gate per proseguire)"; }; }
 ## DAVE
-  # controllo iniziale dei servizi: Nova, Neutron, Cinder, Galera, RabbitMQ, Ceph, container
+  # controllo iniziale dei servizi: Nova, Neutron, Cinder, Galera, RabbitMQ (nodi e copie delle code stream), Ceph, container
   local ko
   log "controllo iniziale dei servizi (risultato in preflight.txt)"
   hc_all >"$RUN_DIR/preflight.txt" 2>&1
