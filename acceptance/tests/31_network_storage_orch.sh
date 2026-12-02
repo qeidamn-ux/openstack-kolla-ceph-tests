@@ -564,8 +564,14 @@ lba_router() {
   local gw rid
   gw=$(openstack subnet show "$FX_SUB" -f value -c gateway_ip) || return 1
   [[ -n $gw ]] || { LAST="subnet $FX_SUB senza gateway"; return 1; }
-  if openstack port list -f value -c id --fixed-ip ip-address="$gw" | grep -q .; then return 0; fi
-  evo router create router create -f value -c id "$P-lbr"; rid=$LAST
+  # FIX: la ricerca era su tutto il cloud: in esercizio un'altra rete con lo stesso CIDR (stesso gateway)
+  # faceva credere che la subnet di prova avesse gia' un router. Senza router il VIP OVN non risponde
+  # all'ARP ("No route to host" dal client). Ora si cerca il gateway solo nella subnet di prova.
+  if openstack port list -f value -c id --fixed-ip subnet="$FX_SUB",ip-address="$gw" | grep -q .; then return 0; fi
+  # FIX: l'etichetta era doppia ("evo router create router create"): il client riceveva "create router create"
+  # e stampava l'aiuto. Il ramo non era mai stato eseguito prima del 2 dicembre (vedi la ricerca del gateway).
+  evo router router create -f value -c id "$P-lbr"; rid=$LAST
+  chk "router per il VIP creato" bash -c '[[ $1 == 0 && -n $2 ]]' _ "$LAST_RC" "$rid" || return 1
   res_add router "$rid"
   evo router_subnet router add subnet "$rid" "$FX_SUB"
   chk "router collegato alla subnet del VIP" last_rc0

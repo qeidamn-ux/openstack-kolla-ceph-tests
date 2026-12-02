@@ -147,7 +147,9 @@ t_MSK_04() {
   evo errori server list --all-projects --status ERROR -f value -c Name
   chk "nessuna VM in errore" last_not "$P-"
   sleep 3
-  ev_run io_log "campioni scritti durante lo svuotamento" vm_exec d1 "wc -l < /mnt/v/io.log; awk 'NR>1{d=\$1-p; if(d>m)m=d} {p=\$1} END{print \"max_gap_s\",m}' /mnt/v/io.log"
+  # FIX: il file e' scritto da root (sudo sh): la lettura senza sudo dava "Permission denied" e il gap non
+  # veniva misurato (KO anche con I/O regolare)
+  ev_run io_log "campioni scritti durante lo svuotamento" vm_exec d1 "sudo wc -l /mnt/v/io.log; sudo awk 'NR>1{d=\$1-p; if(d>m)m=d} {p=\$1} END{print \"max_gap_s\",m}' /mnt/v/io.log"
   chk "I/O sul volume continuato (gap massimo <= 15 s)" last_eval 'g=$(grep -Eo "max_gap_s [0-9]+" <<<"$LAST" | cut -d" " -f2); [ "${g:-99}" -le 15 ]'
 }
 
