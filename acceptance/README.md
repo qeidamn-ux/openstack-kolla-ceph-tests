@@ -1,8 +1,8 @@
 # acceptance — collaudo automatico OpenStack (v1.7)
 
-Esegue i **178 test** del piano di test accettato (capitolo 9 del documento di progetto),
+Esegue i **178 test** del piano di test accettato,
 registra per ciascuno **esito, controlli, comandi eseguiti e output (evidenze)** e produce il **verbale**
-con la valutazione dei criteri di accettazione (capitolo 8.11) e lo spazio per le firme.
+con la valutazione dei criteri di accettazione e lo spazio per le firme.
 
 Fa parte del **pacchetto TEST FUNZIONALI** e collauda il **pacchetto DEPLOY** della stessa release:
 nodi, reti, VLAN e VIP vengono letti dalla `lib_topology.sh` del deploy (cartella sorella
