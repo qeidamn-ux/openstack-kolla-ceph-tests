@@ -22,3 +22,9 @@ del pacchetto deploy.
 ## Licenza
 
 GPL-3.0-or-later. Testo integrale in [LICENSE](LICENSE).
+
+## Endorsements & Adopters
+
+If you have tested or deployed this suite in your environment, feel free to endorse the project or share your setup by opening a **Pull Request** to add your entry below, or by commenting in the [project Discussions](https://github.com/qeidamn-ux/openstack-kolla-ceph-deploy/discussions/1).
+
+* **Name / GitHub Handle** — *Role / Organization* — "Brief note on the environment or deployment outcome."
