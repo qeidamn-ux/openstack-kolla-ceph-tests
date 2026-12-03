@@ -1,8 +1,8 @@
 # acceptance — collaudo automatico OpenStack (v1.7)
 
-Esegue i **178 test** del piano di test accettato (capitolo 9 del documento di progetto),
+Esegue i **178 test** del piano di test accettato,
 registra per ciascuno **esito, controlli, comandi eseguiti e output (evidenze)** e produce il **verbale**
-con la valutazione dei criteri di accettazione (capitolo 8.11) e lo spazio per le firme.
+con la valutazione dei criteri di accettazione e lo spazio per le firme.
 
 Fa parte del **pacchetto TEST FUNZIONALI** e collauda il **pacchetto DEPLOY** della stessa release:
 nodi, reti, VLAN e VIP vengono letti dalla `lib_topology.sh` del deploy (cartella sorella
@@ -64,7 +64,7 @@ file `checks` con i controlli superati/non superati. A fine esecuzione viene cre
 In ambiente `lab` i confronti con le dimensioni dell'hardware reale (CPU, RAM, dischi, capacità, banda, volumi
 dedicati) non sono controlli ma annotazioni: il test risulta SKIP se contiene solo quelli.
 
-All'avvio il runner controlla i servizi (Nova, agenti Neutron, Cinder, Galera, RabbitMQ con le copie delle code stream su ogni nodo, Ceph, container unhealthy o fermi) e scrive `preflight.txt`: con un problema si ferma, salvo `--skip-preflight`. Prima di ogni test intrusivo e di ogni scenario distruttivo verifica servizi OpenStack up e Ceph in `HEALTH_OK`, attendendo fino a `GATE_WAIT` secondi; se l'ambiente non torna pronto quei test risultano ERROR (salvo `--no-gate`). Ogni comando `openstack ... --wait` ha un limite di `OS_WAIT_TIMEOUT` secondi e ogni comando Ceph di `CEPH_CMD_TIMEOUT` secondi, cosi' una risorsa bloccata non ferma il collaudo. Una VM di prova vincolata a un host con nova-compute giù non viene creata (test ERROR), e una VM che non diventa ACTIVE entro `VM_BUILD_TIMEOUT` secondi fa fallire il passo invece di bloccare il collaudo. In ambiente lab E2E-05 crea al massimo `E2E5_MAX_VMS_LAB` VM per flavor e si ferma se un compute scende sotto `E2E5_MIN_FREE_MB` MB di memoria disponibile. Se l'esecuzione
+All'avvio il runner controlla i servizi (Nova, agenti Neutron, Cinder, Galera, RabbitMQ con le copie delle code stream su ogni nodo, Ceph, container unhealthy o fermi) e scrive `preflight.txt`: con un problema si ferma, salvo `--skip-preflight`. Prima di ogni test intrusivo e di ogni scenario distruttivo verifica servizi OpenStack up e Ceph in `HEALTH_OK`, attendendo fino a `GATE_WAIT` secondi; se l'ambiente non torna pronto quei test risultano ERROR (salvo `--no-gate`). Ogni comando `openstack ... --wait` ha un limite di `OS_WAIT_TIMEOUT` secondi e ogni comando Ceph di `CEPH_CMD_TIMEOUT` secondi, cosi' una risorsa bloccata non ferma il collaudo. Una VM di prova vincolata a un host con nova-compute giù non viene creata (test ERROR), e una VM che non diventa ACTIVE entro `VM_BUILD_TIMEOUT` secondi fa fallire il passo invece di bloccare il collaudo. In ambiente lab E2E-05 crea al massimo `E2E5_MAX_VMS_LAB` VM per flavor e si ferma se un compute scende sotto `E2E5_MIN_FREE_MB` MB di memoria disponibile. NET-01 controlla che ogni slave dei bond stia nell'aggregatore LACP attivo e sullo stesso port-channel dello switch; NET-07 non abbatte un link se il bond e' gia' degradato (ERROR) e dopo il ripristino attende fino a `NET07_RIENTRO` secondi che lo slave rientri nell'aggregatore. Se il client `openstack` non ha il plugin Heat, il runner lo segnala all'avvio e ORC-02..04 ed E2E-03 risultano ERROR invece di FAIL. Se l'esecuzione
 viene interrotta (Ctrl-C) le risorse di prova vengono eliminate; se il processo è stato ucciso:
 `./acceptance_test.sh --cleanup <run-id>` oppure `--sweep` (elimina tutto ciò che inizia per `os-acc-`).
 I nodi spenti da un test vengono riaccesi dallo stesso test; se il collaudo viene interrotto in mezzo a uno

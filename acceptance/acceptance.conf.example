@@ -39,6 +39,7 @@ EXP_OSDS_PER_NODE=auto        # numero di OSD per nodo (CEPH-02); auto = stesso 
 EXP_OSD_ENCRYPTED=yes         # OSD cifrati (dm-crypt/LUKS, 01b con OSD_ENCRYPT=yes); no se il deploy e' stato fatto con OSD_ENCRYPT=no
 EXP_USABLE_TB=0.96            # capacita' utile Ceph con replica 3 (CEPH-09)
 EXP_LINK_GBPS=10              # NET-06: velocita' per flusso
+NET07_RIENTRO=90              # NET-07: secondi di attesa perche' lo slave ripristinato rientri nell'aggregatore LACP
 CHRONY_MAX_OFFSET_MS=50
 HA_FAILOVER_MAX_S=15          # HA-06: tempo massimo per lo spostamento del VIP
 API_PORTS=(5000 9292 8774 9696 8776 8780 8004 9311 80)

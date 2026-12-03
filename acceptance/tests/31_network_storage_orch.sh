@@ -327,7 +327,8 @@ t_BLK_08() {
   evo attach server add volume "$P-bm1" "$v"; sleep 5
   vm_wait_ssh bm1 240; vm_wait_ssh obs_blk08 240; ip=$(vm_ip bm1)
   obs_ping_start obs_blk08 "$ip" 70; sleep 5
-  evo migra server migrate --live-migration --host "$c" --wait "$P-bm1"
+  # FIX (blocco 11): microversione 2.30 obbligatoria con --host (come CMP-10)
+  evo migra --os-compute-api-version 2.30 server migrate --live-migration --host "$c" --wait "$P-bm1"
   chk "live migration con volume riuscita" last_rc0
   chk "la VM e' su $c" test "$(vm_host bm1)" == "$c"
   evo volume_stato volume show "$v" -f value -c status
@@ -401,6 +402,7 @@ EOF
 
 reg ORC-02 L3 mut
 t_ORC_02() {
+  heat_cli_ok || return
   fx_image || { set_status ERROR "immagine non disponibile"; return; }
   heat_tpl "$RUN_DIR/stack.yaml" ""
   evo crea stack create --wait -t "$RUN_DIR/stack.yaml" --parameter "image=$FX_IMG" --parameter "flavor=$FLAVOR_TINY" "$P-s1"; res_add stack "$P-s1"
@@ -410,6 +412,7 @@ t_ORC_02() {
 
 reg ORC-03 L3 mut
 t_ORC_03() {
+  heat_cli_ok || return
   [[ -n $(openstack stack show "$P-s1" -f value -c id 2>/dev/null) ]] || t_ORC_02
   heat_tpl "$RUN_DIR/stack2.yaml" "  sg: {type: OS::Neutron::SecurityGroup, properties: {name: $P-hsg}}"
   evo aggiorna stack update --wait -t "$RUN_DIR/stack2.yaml" --parameter "image=$FX_IMG" --parameter "flavor=$FLAVOR_TINY" "$P-s1"
@@ -424,6 +427,7 @@ t_ORC_03() {
 
 reg ORC-04 L3 mut
 t_ORC_04() {
+  heat_cli_ok || return
   cat >"$RUN_DIR/stack-ko.yaml" <<EOF
 heat_template_version: 2021-04-16
 resources:
@@ -564,8 +568,14 @@ lba_router() {
   local gw rid
   gw=$(openstack subnet show "$FX_SUB" -f value -c gateway_ip) || return 1
   [[ -n $gw ]] || { LAST="subnet $FX_SUB senza gateway"; return 1; }
-  if openstack port list -f value -c id --fixed-ip ip-address="$gw" | grep -q .; then return 0; fi
-  evo router create router create -f value -c id "$P-lbr"; rid=$LAST
+  # FIX: la ricerca era su tutto il cloud: in esercizio un'altra rete con lo stesso CIDR (stesso gateway)
+  # faceva credere che la subnet di prova avesse gia' un router. Senza router il VIP OVN non risponde
+  # all'ARP ("No route to host" dal client). Ora si cerca il gateway solo nella subnet di prova.
+  if openstack port list -f value -c id --fixed-ip subnet="$FX_SUB",ip-address="$gw" | grep -q .; then return 0; fi
+  # FIX: l'etichetta era doppia ("evo router create router create"): il client riceveva "create router create"
+  # e stampava l'aiuto. Il ramo non era mai stato eseguito prima del 2 dicembre (vedi la ricerca del gateway).
+  evo router router create -f value -c id "$P-lbr"; rid=$LAST
+  chk "router per il VIP creato" bash -c '[[ $1 == 0 && -n $2 ]]' _ "$LAST_RC" "$rid" || return 1
   res_add router "$rid"
   evo router_subnet router add subnet "$rid" "$FX_SUB"
   chk "router collegato alla subnet del VIP" last_rc0

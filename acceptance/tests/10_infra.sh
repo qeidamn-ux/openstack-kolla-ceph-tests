@@ -132,6 +132,28 @@ t_HW_08() {
 # ------------------------------------------------------------------ NET
 
 reg NET-01 L1 safe bm
+# FIX (blocco 11): bastava "MII Status: up" sui due slave. In produzione bond1 di node01 e node02 aveva
+# un solo slave nell'aggregatore attivo (cavi incrociati tra i port-channel dello switch) e NET-01
+# risultava PASS. Ora si controlla anche che tutti gli slave stiano nell'aggregatore attivo e che
+# vedano lo stesso port-channel (stessa chiave LACP del partner).
+bond_lacp() {   # analizza $LAST (/proc/net/bonding/BOND): imposta BL_SLAVE BL_PORTE BL_FUORI BL_CHIAVI
+  local r
+  r=$(awk '
+    /^Active Aggregator Info:/ { act=1; next }
+    act && /Aggregator ID:/    { aid=$NF }
+    act && /Number of ports:/  { np=$NF }
+    /^Slave Interface:/        { act=0; s=$3; ns++; sl[ns]=s; inp=0; next }
+    s != "" && /^Aggregator ID:/ { ag[s]=$NF }
+    s != "" && /details partner lacp pdu:/ { inp=1 }
+    s != "" && inp && /oper key:/ { pk[s]=$NF; inp=0 }
+    END {
+      fuori=""; nk=0
+      for (i=1;i<=ns;i++) { x=sl[i]; if (ag[x] != aid) fuori=fuori (fuori==""?"":",") x
+        if (pk[x] != "" && !(pk[x] in vist)) { vist[pk[x]]=1; nk++; chiavi=chiavi (chiavi==""?"":",") pk[x] } }
+      printf "%d|%d|%s|%s|%d\n", ns, np, fuori, chiavi, nk
+    }' <<<"$LAST")
+  IFS='|' read -r BL_SLAVE BL_PORTE BL_FUORI BL_CHIAVI BL_NCHIAVI <<<"$r"
+}
 t_NET_01() {
   local n b
   for n in "${NODES[@]}"; do
@@ -140,6 +162,11 @@ t_NET_01() {
       chk "$n/$b: modo 802.3ad" last_has 'IEEE 802.3ad'
       chk "$n/$b: due slave con MII Status up" test "$(grep -c '^MII Status: up' <<<"$LAST")" -ge 3
       chk "$n/$b: partner LACP presente" last_eval '! grep -q "Partner Mac Address: 00:00:00:00:00:00" <<<"$LAST" && grep -q "Partner Mac Address" <<<"$LAST"'
+      bond_lacp
+      chk "$n/$b: tutti gli slave nell'aggregatore attivo (porte attive ${BL_PORTE:-0} su ${BL_SLAVE:-0}${BL_FUORI:+, fuori: $BL_FUORI})" \
+        test -z "$BL_FUORI" -a "${BL_PORTE:-0}" -eq "${BL_SLAVE:-0}" -a "${BL_SLAVE:-0}" -ge 2
+      chk "$n/$b: slave sullo stesso port-channel dello switch (chiavi LACP del partner: ${BL_CHIAVI:-nessuna})" \
+        test "${BL_NCHIAVI:-0}" -eq 1
     done
   done
 }
@@ -218,9 +245,20 @@ t_NET_06() {
 }
 
 reg NET-07 L1 intr bm
+# FIX (blocco 11): il 18/11 su node02 uno slave di bond1 era gia' senza link e la prova ha abbattuto
+# l'unico rimasto (bond giu', 79% di perdita). Ora prima della prova si verifica che il bond abbia
+# due porte nell'aggregatore attivo; se e' gia' degradato la prova non viene eseguita (ERROR).
+# Dopo il ripristino si attende (fino a NET07_RIENTRO s) che lo slave rientri nell'aggregatore.
+net07_rientrato() { LAST=$(nx "$1" "cat /proc/net/bonding/$BOND_CEPH" 2>/dev/null); bond_lacp; [[ -z $BL_FUORI && ${BL_PORTE:-0} -ge 2 ]]; }
 t_NET_07() {
   local n port pf loss pid
   n=$(other_node)
+  evn "$n" bond_prima "cat /proc/net/bonding/$BOND_CEPH"
+  bond_lacp
+  if [[ -n $BL_FUORI || ${BL_PORTE:-0} -lt 2 ]]; then
+    set_status ERROR "$n/$BOND_CEPH gia' degradato prima della prova (porte attive ${BL_PORTE:-0} su ${BL_SLAVE:-0}${BL_FUORI:+, fuori: $BL_FUORI}): abbattere uno slave isolerebbe il nodo. Correggere il bond (vedi NET-01) e rilanciare"
+    return
+  fi
   evn "$n" slave "cat /sys/class/net/$BOND_CEPH/bonding/slaves"
   port=$(awk '{print $1}' <<<"$LAST")
   [[ -n $port ]] || { set_status ERROR "slave di $BOND_CEPH non trovato su $n"; return; }
@@ -239,6 +277,11 @@ t_NET_07() {
   sleep 5
   evn "$n" ripristino "cat /proc/net/bonding/$BOND_CEPH"
   chk "ripristino: due slave up" test "$(grep -c '^MII Status: up' <<<"$LAST")" -ge 3
+  wait_for "${NET07_RIENTRO:-90}" 5 net07_rientrato "$n"
+  evn "$n" aggregatore_finale "cat /proc/net/bonding/$BOND_CEPH"
+  bond_lacp
+  chk "ripristino: entrambi gli slave di nuovo nell'aggregatore LACP entro ${NET07_RIENTRO:-90} s${BL_FUORI:+ (fuori: $BL_FUORI)}" \
+    test -z "$BL_FUORI" -a "${BL_PORTE:-0}" -ge 2
 }
 
 reg NET-08 L1 man bm

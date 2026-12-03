@@ -237,6 +237,8 @@ preflight() {
     if [[ -r $OPENRC ]]; then source "$OPENRC"; elif [[ -r /etc/kolla/admin-openrc.sh ]]; then source /etc/kolla/admin-openrc.sh; fi
   fi
   os_ok || die "autenticazione OpenStack non riuscita: caricare l'openrc (OPENRC=$OPENRC)"
+  # FIX (blocco 11): avviso subito se il client non ha il plugin Heat (i test ORC e E2E-03 andrebbero in ERROR)
+  openstack stack list -f value -c ID >/dev/null 2>&1 || warn "il client openstack non ha i comandi 'stack' (plugin python-heatclient): ORC-02..04 ed E2E-03 risulteranno ERROR"
   export OS_CLIENT_CONFIG_FILE=${OS_CLIENT_CONFIG_FILE:-}
   for n in "${NODES[@]}"; do
     [[ $n == "$SELF" ]] && continue

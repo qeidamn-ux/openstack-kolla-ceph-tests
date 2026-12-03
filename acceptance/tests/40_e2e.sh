@@ -93,6 +93,7 @@ e2e_member_gone() {
 
 reg E2E-03 L4 mut
 t_E2E_03() {
+  heat_cli_ok || return
   fx_member || { set_status ERROR "progetto/utente di prova non creabili"; return; }
   fx_image || { set_status ERROR "immagine non disponibile"; return; }
   heat_tpl "$RUN_DIR/e2e3.yaml" ""

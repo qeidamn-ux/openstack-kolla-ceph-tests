@@ -186,6 +186,17 @@ openstack() {
   command openstack "$@"
 }
 export -f openstack
+# FIX (blocco 11): il 21/11 il client usato non aveva il plugin Heat ("stack create ... is not an
+# openstack command") e ORC-02/03/04 risultavano FAIL come se Heat non funzionasse.
+heat_cli_ok() {   # vero se il client openstack ha i comandi "stack"; altrimenti ERROR esplicito
+  if openstack stack list -f value -c ID >/dev/null 2>"${TMPDIR:-/tmp}/heat_cli.$$"; then rm -f "${TMPDIR:-/tmp}/heat_cli.$$"; return 0; fi
+  if grep -q 'is not an openstack command' "${TMPDIR:-/tmp}/heat_cli.$$"; then
+    set_status ERROR "client openstack senza plugin Heat (python-heatclient): installarlo nel venv del client e rilanciare"
+  else
+    set_status ERROR "comando 'openstack stack list' non riuscito: $(head -c 200 "${TMPDIR:-/tmp}/heat_cli.$$")"
+  fi
+  rm -f "${TMPDIR:-/tmp}/heat_cli.$$"; return 1
+}
 ## DAVE
 # ---------------------------------------------------------------- accesso ai nodi
 # password di MariaDB: letta una volta sola dal nodo di deploy (passwords.yml esiste solo li');

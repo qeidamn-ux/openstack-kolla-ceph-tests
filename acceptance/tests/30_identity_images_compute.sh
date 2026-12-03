@@ -198,14 +198,44 @@ t_CMP_01() {
 }
 
 reg CMP-02 L3 safe
+# FIX (blocco 11): da Nova 2.88 "hypervisor list --long" non restituisce piu' vCPUs e Memory MB
+# (con il client 6.x i campi mancano del tutto e il test dava sempre KO). vCPU e RAM si leggono
+# dall'inventario di Placement (VCPU, MEMORY_MB); se il plugin osc-placement manca, dai campi
+# dell'hypervisor quando ci sono, altrimenti dal nodo (nproc, MemTotal).
+cmp02_risorse() {   # cmp02_risorse NODO -> imposta CMP02_V (vCPU), CMP02_M (MB), CMP02_SRC (fonte)
+  local n=$1 rp v="" m="" src=""
+  if [[ -n ${CMP02_RPJ:-} ]]; then
+    rp=$(LAST=$CMP02_RPJ pyj "next((x.get('uuid') or x.get('UUID','') for x in d if str(x.get('name') or x.get('Name','')).split('.')[0]=='$n'), '')")
+    if [[ -n $rp ]] && evo "inventario_$n" resource provider inventory list "$rp" -f json; then
+      v=$(pyj "next((int(x['total']) for x in d if x['resource_class']=='VCPU'), '')")
+      m=$(pyj "next((int(x['total']) for x in d if x['resource_class']=='MEMORY_MB'), '')")
+      src=placement
+    fi
+  fi
+  if [[ -z $v || -z $m ]]; then
+    v=$(LAST=$CMP02_HVJ pyj "next((x.get('vCPUs') for x in d if x['Hypervisor Hostname'].split('.')[0]=='$n' and x.get('vCPUs') is not None), '')")
+    m=$(LAST=$CMP02_HVJ pyj "next((x.get('Memory MB') for x in d if x['Hypervisor Hostname'].split('.')[0]=='$n' and x.get('Memory MB') is not None), '')")
+    src=hypervisor
+  fi
+  if [[ -z $v || -z $m ]]; then
+    evn "$n" risorse_nodo "nproc --all; awk '/^MemTotal:/{print int(\$2/1024)}' /proc/meminfo"
+    v=$(sed -n 1p <<<"$LAST"); m=$(sed -n 2p <<<"$LAST"); src=nodo
+  fi
+  CMP02_V=$v; CMP02_M=$m; CMP02_SRC=$src
+}
 t_CMP_02() {
-  local n vc
+  local n vc v m src
   evo hypervisor hypervisor list --long -f json
   chk "almeno ${#COMPUTES[@]} hypervisor" test "$(pyj "len(d)")" -ge "${#COMPUTES[@]}"
+  CMP02_HVJ=$LAST; CMP02_RPJ=""
+  if evo resource_provider resource provider list -f json; then CMP02_RPJ=$LAST
+  else info "plugin osc-placement assente: vCPU e RAM lette dall'hypervisor o dal nodo"; fi
   vc=$(( EXP_SOCKETS * EXP_CORES_PER_SOCKET * 2 ))
   for n in "${COMPUTES[@]}"; do
-    chk_hw "$n: vCPU = $vc" test "$(pyj "[x['vCPUs'] for x in d if x['Hypervisor Hostname'].split('.')[0]=='$n'][0]")" == "$vc"
-    chk_hw "$n: RAM >= 90% di $EXP_RAM_GB GB" num_ge "$(pyj "[x['Memory MB'] for x in d if x['Hypervisor Hostname'].split('.')[0]=='$n'][0]")" "$(awk -v e="$EXP_RAM_GB" 'BEGIN{print e*1024*0.9}')"
+    cmp02_risorse "$n"; v=$CMP02_V; m=$CMP02_M; src=$CMP02_SRC
+    info "$n: vCPU ${v:-?}, RAM ${m:-?} MB (fonte: ${src:-nessuna})"
+    chk_hw "$n: vCPU = $vc (rilevate ${v:-?})" test "${v:-x}" == "$vc"
+    chk_hw "$n: RAM >= 90% di $EXP_RAM_GB GB (rilevati ${m:-?} MB)" num_ge "${m:-}" "$(awk -v e="$EXP_RAM_GB" 'BEGIN{print e*1024*0.9}')"
     evn "$n" virt_type 'docker exec nova_compute grep -E "^virt_type" /etc/nova/nova.conf'
     if [[ $ENV_TYPE == baremetal ]]; then chk "$n: virt_type=kvm" last_has 'virt_type *= *kvm'; fi
   done
@@ -324,7 +354,9 @@ t_CMP_10() {
   vm_wait_ssh obs_cmp10 240; vm_wait_ssh lm 240
   ip=$(vm_ip lm)
   obs_ping_start obs_cmp10 "$ip" 70; sleep 5
-  evo migrazione server migrate --live-migration --host "$c" --wait "$P-lm"
+  # FIX (blocco 11): con --host il client richiede la microversione 2.30 ("--os-compute-api-version
+  # 2.30 or greater is required when using --host"): senza, la migrazione non partiva mai.
+  evo migrazione --os-compute-api-version 2.30 server migrate --live-migration --host "$c" --wait "$P-lm"
   chk "migrazione completata" last_rc0
   chk "la VM e' ACTIVE su $c" test "$(vm_status lm)|$(vm_host lm)" == "ACTIVE|$c"
   sleep 70
