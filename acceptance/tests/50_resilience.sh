@@ -21,6 +21,7 @@
 CUR_SCEN=""
 scn_ids() { echo "${SCEN_IDS[$CUR_SCEN]}"; }
 scn_skip_all() { local i; for i in $(scn_ids); do use_test "$i"; skip "$1"; done; }
+scn_error_all() { local i; for i in $(scn_ids); do use_test "$i"; set_status ERROR "$1"; done; }
 scn_need_power() {
   if [[ $ENV_TYPE != baremetal ]]; then scn_skip_all "ambiente lab: i test [Bare metal] richiedono l'hardware reale"; return 1; fi
   if ! have_ipmi; then scn_skip_all "BMC/IPMI non configurato (BMC_HOSTS, IPMI_USER, IPMI_PASS) o ipmitool assente"; return 1; fi
@@ -80,7 +81,11 @@ sc_node_down() {
   T=$(other_node "${SELF:-}"); S=$(other_node "$T")
   [[ $T != "${SELF:-}" ]] || { scn_skip_all "il collaudo gira su $T: eseguire dal bastion o da un altro nodo"; return; }
   fx_all || { scn_skip_all "fixture non disponibili"; return; }
-  use_test MSK-07; wait_ceph_ok 300 || { chk "partenza con Ceph HEALTH_OK" false; }
+  use_test MSK-07
+  # FIX (blocco 13): con un host gia' in manutenzione Masakari non lo protegge: lo scenario (che spegne
+  # un nodo) non viene eseguito e tutti i suoi test risultano ERROR "ambiente non pronto"
+  if ! msk_host_pronti; then S_NOTE[MSK-07]=""; scn_error_all "$MSK_MAINT_MSG"; return; fi
+  wait_ceph_ok 300 || { chk "partenza con Ceph HEALTH_OK" false; }
   # VM protette sul nodo da spegnere
   for v in n1 n2 n3; do msk_vm "$v" "$T"; done
   for v in n1 n2 n3; do vm_wait_ssh "$v" 240; done

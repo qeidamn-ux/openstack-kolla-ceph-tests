@@ -113,6 +113,8 @@ Il runner ne stampa le istruzioni nel file `<ID>_istruzioni.txt` e le include ne
 | SCR-07 | PASS se la spec è cifrata, `LIMITE` solo con `OSD_ENCRYPT=no` | prima la cifratura non c'era |
 | MSK-01 | controlla `hacluster_*`, `masakari_hostmonitor`, `masakari_instancemonitor` | container reali del `04` |
 | MSK-06 | `docker kill nova_compute` e verifica del riavvio da parte di Docker | il `04` non installa il processmonitor |
+| MSK-05 | crash simulato con `kill -9` del processo qemu dell'istanza (evento `LIFECYCLE/STOPPED_FAILED`); distingue "notifica ignorata da Masakari" da "VM non ripartita" | `virsh destroy` genera `STOPPED_DESTROYED`, che masakari-engine ignora per costruzione |
+| MSK-02, MSK-05, MSK-07..13 | controllano che nessun host del segmento sia `on_maintenance=True`; in MSK-05 e nello scenario del guasto di un nodo e' ERROR "ambiente non pronto" con il comando di ripristino | Masakari non protegge un host rimasto in manutenzione dopo una notifica precedente |
 | **LBA-01..05** | provider configurabile (`LB_PROVIDER=ovn`, default); con OVN: TCP + `SOURCE_IP_PORT` + health TCP, rotta al VIP via gateway e FIP sulla porta VIP; `LBA-04` diventa SKIP | il cloud usa Octavia con provider OVN, senza amphora e senza `ROUND_ROBIN` |
 | **MSK-14** (nuovo) | esegue `04_masakari.sh --verify [--accept-no-fencing]` e controlla lo stato del fencing | la Fase A senza fencing va registrata, non trasformata in FAIL |
 | MSK-09 | se il fencing non e' attivo registra `LIMITE` invece di rimanere MANUALE | in Fase A il test fisico di fencing non e' eseguibile |

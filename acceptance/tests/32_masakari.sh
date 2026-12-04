@@ -53,6 +53,28 @@ msk_vm() {  # msk_vm NOME NODO
   return 0
 }
 
+# FIX (blocco 13): dopo HA-06 Masakari ha ricevuto in lab una notifica COMPUTE_HOST STOPPED per node02,
+# finita in errore, e node02 e' rimasto on_maintenance=True. Masakari non recupera le VM di un host in
+# manutenzione: i test di recupero risultavano FAIL per un ambiente non pronto, non per un difetto.
+msk_in_manutenzione() {   # una riga per ogni host Masakari con on_maintenance=True: "host uuid segmento"
+  local s
+  for s in $(openstack segment list -f value -c uuid 2>/dev/null); do
+    openstack segment host list "$s" -f json 2>/dev/null | python3 -c 'import json,sys
+for h in json.load(sys.stdin):
+    v = h.get("on_maintenance", h.get("On Maintenance"))
+    if v in (True, "True", "true", 1, "1"):
+        print(h.get("name") or h.get("Name"), h.get("uuid") or h.get("UUID"), sys.argv[1])' "$s"
+  done
+  return 0
+}
+msk_host_pronti() {   # ERROR "ambiente non pronto" se un host Masakari e' in manutenzione
+  ev_run manutenzione "host Masakari con on_maintenance=True" msk_in_manutenzione
+  [[ -z $LAST ]] && return 0
+  MSK_MAINT_MSG="ambiente non pronto: host Masakari in manutenzione (on_maintenance=True): $(awk '{printf "%s%s", (NR>1?", ":""), $1}' <<<"$LAST"). Ripristino: openstack segment host update --on_maintenance False <segmento> <host> ($(awk '{printf "%s%s %s", (NR>1?"; ":""), $3, $2}' <<<"$LAST"))"
+  set_status ERROR "$MSK_MAINT_MSG"
+  return 1
+}
+
 reg MSK-01 L3 safe
 t_MSK_01() {
   msk_ready || return
@@ -79,6 +101,9 @@ t_MSK_02() {
   chk "esiste un segmento con metodo auto" test "$(pyj "len([s for s in d if s.get('recovery_method')=='auto'])")" -ge 1
   evo host segment host list "$MSK_SEG" -f json
   chk "il segmento contiene ${#COMPUTES[@]} host (i nodi compute)" test "$(pyj 'len(d)')" -eq "${#COMPUTES[@]}"
+  # FIX (blocco 13): un host rimasto in manutenzione non viene piu' protetto da Masakari
+  chk "nessun host del segmento in manutenzione ($(pyj "', '.join(h.get('name','?') for h in d if h.get('on_maintenance') in (True,'True','true')) or 'nessuno'"))" \
+    test "$(pyj "len([h for h in d if h.get('on_maintenance') in (True,'True','true')])")" -eq 0
   [[ -n ${MSK_SEG_CREATED:-} ]] && note "segmento os-seg creato dal collaudo e lasciato in esercizio (necessario ai test MSK-07..13)"
   # validazione: la creazione di un secondo segmento con metodo non valido deve essere rifiutata
   # FIX: nome con il prefisso del collaudo e registrato per la pulizia, se per errore venisse accettato
@@ -154,33 +179,82 @@ t_MSK_04() {
 }
 
 reg MSK-05 L3 intr
+# FIX (blocco 13): "virsh destroy" genera l'evento LIFECYCLE/STOPPED_DESTROYED, che masakari-engine
+# scarta per costruzione (masakari/engine/instance_events.py, 2025.1: per LIFECYCLE gestisce solo
+# STOPPED_FAILED) anche con process_all_instances=true. In lab la notifica arrivava e finiva "ignored",
+# e il test risultava FAIL come se Masakari non funzionasse. Un crash vero e' la morte del processo
+# qemu: kill -9 genera STOPPED_FAILED. Le evidenze distinguono ora "notifica ignorata da Masakari"
+# (evento non gestito) da "notifica elaborata ma VM non ripartita".
 t_MSK_05() {
   msk_ready || return
-  local a=${COMPUTES[0]} inst
+  local a=${COMPUTES[0]} inst sid prima nid st ev
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
+  msk_host_pronti || return
   msk_vm c5 "$a"; vm_wait_ssh c5 240
   inst=$(openstack server show "$P-c5" -f value -c OS-EXT-SRV-ATTR:instance_name)
-  # FIX: si conta solo cio' che succede DOPO il guasto. Prima n0 non era usato (bastava una vecchia
-  # notifica VM) e lo stato ACTIVE/Running poteva essere letto prima che Nova vedesse il destroy.
-  local nvm0; nvm0=$(msk_vm_notif_count)
-  evn "$a" virsh_destroy "docker exec nova_libvirt virsh destroy $inst"
-  chk "dominio terminato" last_rc0
-  if wait_for 180 5 msk_new_vm_notif "$nvm0"; then
-    chk "nuova notifica VM dall'instancemonitor (${WAITED}s; prima $nvm0)" true
+  sid=$(openstack server show "$P-c5" -f value -c id)
+  [[ -n $inst && -n $sid ]] || { set_status ERROR "istanza libvirt della VM c5 non trovata"; return; }
+  # si conta solo cio' che succede DOPO il guasto: notifiche VM gia' presenti escluse
+  prima=$(msk_vm_notif_ids | paste -sd' ')
+  evn "$a" kill_qemu "p=\$(pgrep -f -- 'guest=$inst[,]' | head -n1); [ -n \"\$p\" ] || { echo 'processo qemu di $inst non trovato' >&2; exit 1; }; ps -o pid=,args= -p \$p | cut -c1-160; kill -9 \$p && echo \"SIGKILL inviato al qemu \$p\""
+  chk "processo qemu dell'istanza terminato con SIGKILL (crash simulato)" last_rc0 || return
+  if wait_for 180 5 msk_vm_notif_nuova "$sid" "$prima"; then
+    nid=$MSK_NID
+    chk "nuova notifica VM per l'istanza dall'instancemonitor (${WAITED}s)" true
   else
-    chk "nuova notifica VM dall'instancemonitor entro 180 s (prima $nvm0)" false
+    chk "nuova notifica VM per l'istanza dall'instancemonitor entro 180 s" false
+    evo notifiche notification list -f json
+    return
   fi
-  # il dominio dopo il destroy e' "shut off": tornare "running" richiede un riavvio vero
+  # attesa dell'esito dell'engine: new/running -> finished, ignored, failed o error
+  wait_for 300 5 msk_notif_conclusa "$nid"
+  evo notifica notification show "$nid" -f json
+  read -r st ev _ < <(msk_notif_campi <<<"$LAST")
+  info "notifica $nid: evento $ev, stato $st"
+  case $st in
+    ignored)
+      chk "notifica elaborata da masakari-engine (stato ignored: evento $ev non gestito da Masakari, nessun recupero avviato)" false
+      note "notifica ignorata da Masakari (evento $ev): non e' un mancato riavvio della VM"
+      evo notifiche notification list -f json
+      return;;
+    finished)
+      chk "notifica elaborata da masakari-engine (evento $ev, stato finished)" true;;
+    *)
+      chk "notifica elaborata da masakari-engine (evento $ev, stato ${st:-?})" false;;
+  esac
+  # il dominio dopo il crash e' "shut off": tornare "running" richiede un riavvio vero
   if wait_for 420 5 msk_vm_back c5 "$inst"; then
     chk "la VM torna ACTIVE con il dominio libvirt in esecuzione (tempo ${WAITED}s)" true; metric "recupero_vm" "$WAITED" s
   else
-    chk "la VM torna ACTIVE con il dominio in esecuzione entro 420 s" false
+    chk "VM non ripartita: non torna ACTIVE con il dominio in esecuzione entro 420 s (notifica ${st:-?})" false
   fi
   evo notifiche notification list -f json
 }
-msk_vm_notif_count() { openstack notification list -f json 2>/dev/null | python3 -c 'import json,sys
-print(len([x for x in json.load(sys.stdin) if x.get("type")=="VM"]))' 2>/dev/null || echo 0; }
-msk_new_vm_notif() { (( $(msk_vm_notif_count) > $1 )); }
+# legge il JSON di "notification show" (anche con payload restituito come testo) e stampa
+# "stato evento/vir_domain_event instance_uuid"
+msk_notif_campi() { python3 -c 'import json,sys,ast
+d=json.loads(sys.stdin.read() or "{}")
+p=d.get("payload") or {}
+if isinstance(p,str):
+    try: p=json.loads(p)
+    except Exception:
+        try: p=ast.literal_eval(p)
+        except Exception: p={}
+print(d.get("status","?"), "%s/%s" % (p.get("event","?"), p.get("vir_domain_event","?")), p.get("instance_uuid","?"))' 2>/dev/null || echo "? ?/? ?"; }
+msk_vm_notif_ids() { openstack notification list -f json 2>/dev/null | python3 -c 'import json,sys
+for x in json.load(sys.stdin):
+    if x.get("type")=="VM": print(x.get("notification_uuid"))' 2>/dev/null; return 0; }
+msk_vm_notif_nuova() {   # msk_vm_notif_nuova SERVER_ID "ID GIA' PRESENTI": imposta MSK_NID
+  local id
+  for id in $(msk_vm_notif_ids); do
+    [[ " $2 " == *" $id "* ]] && continue
+    if [[ $(openstack notification show "$id" -f json 2>/dev/null | msk_notif_campi | awk '{print $3}') == "$1" ]]; then
+      MSK_NID=$id; return 0
+    fi
+  done
+  return 1
+}
+msk_notif_conclusa() { [[ $(openstack notification show "$1" -f value -c status 2>/dev/null) =~ ^(finished|ignored|failed|error)$ ]]; }
 msk_vm_back() {   # msk_vm_back NOME ISTANZA_LIBVIRT
   local h; [[ $(vm_status "$1") == ACTIVE ]] || return 1
   h=$(vm_host "$1"); [[ -n $h && $h != none ]] || return 1
