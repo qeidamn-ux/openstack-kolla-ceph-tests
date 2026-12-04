@@ -137,6 +137,8 @@ LBA_DATAPLANE=yes             # LBA-03: yes = le risposte HTTP dal VIP sono un c
 # Un problema ferma il collaudo all'avvio (salvo --skip-preflight).
 PREFLIGHT_IGNORE=""           # regex di nomi di container da non controllare (es. '^kolla_toolbox$')
 GATE_WAIT=300                 # attesa massima (s) prima di un test intrusivo o di uno scenario
+HC_RETRY=3                    # controllo dei servizi OpenStack: tentativi per ogni elenco (Nova, Neutron, Cinder)
+HC_RETRY_WAIT=5               # secondi tra un tentativo e il successivo
 VM_BUILD_TIMEOUT=300          # attesa massima (s) perche' una VM di prova diventi ACTIVE
 CEPH_CMD_TIMEOUT=180          # attesa massima (s) di ogni comando Ceph (cephadm shell)
 OS_WAIT_TIMEOUT=900           # attesa massima (s) di ogni comando openstack con --wait (stack, LB, migrazioni...)

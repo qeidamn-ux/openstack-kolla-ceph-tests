@@ -521,10 +521,37 @@ if not n: print("KO|%s: nessun servizio abilitato trovato" % kind)
 elif bad: print("KO|%s: %d su %d giu\x27 (%s)" % (kind,len(bad),n,", ".join(bad)))
 else: print("OK|%s: %d su %d up" % (kind,n,n))' "$1"
 }
+# FIX (blocco 12): un solo errore momentaneo dell'API (il 4/12 su "compute service list") dava
+# "KO|servizi Nova: risposta non leggibile" e fermava il collaudo, mentre un attimo dopo il comando
+# funzionava; lo stderr veniva scartato e in preflight.txt non restava il motivo. Ora ogni elenco
+# viene richiesto fino a HC_RETRY volte a HC_RETRY_WAIT secondi di distanza, e l'errore vero di ogni
+# tentativo fallito finisce nell'output come riga INFO| (quindi in preflight.txt e gate_falliti.txt).
+hc_os_list() {   # hc_os_list TIPO [--opzionale] ARGOMENTI-OPENSTACK...
+  local kind=$1 opt=0 i n=${HC_RETRY:-3} out err rc ultimo=""; shift
+  [[ ${1:-} == --opzionale ]] && { opt=1; shift; }
+  (( n >= 1 )) || n=1
+  err=$(mktemp)
+  for (( i = 1; i <= n; i++ )); do
+    out=$(openstack "$@" -f json 2>"$err"); rc=$?
+    if (( rc == 0 )) && python3 -c 'import json,sys; json.loads(sys.stdin.read())' <<<"$out" 2>/dev/null; then
+      (( i > 1 )) && echo "INFO|$kind: risposta valida al tentativo $i di $n"
+      rm -f "$err"; hc_parse "$kind" <<<"$out"; return 0
+    fi
+    # servizio opzionale (Cinder) non installato: nessun controllo, come prima
+    if (( opt )) && grep -qiE 'is not an openstack command|endpoint.*not found|EndpointNotFound|no (public )?endpoint' "$err"; then
+      rm -f "$err"; return 0
+    fi
+    ultimo=$( { tr -s '\n\r\t' '   ' <"$err"; [[ -s $err ]] || printf 'codice di uscita %s, output non JSON: %s' "$rc" "$(head -c 200 <<<"$out" | tr -s '\n\r\t' '   ')"; } | head -c 400)
+    echo "INFO|$kind, tentativo $i di $n non riuscito (rc=$rc): ${ultimo:-nessun messaggio}"
+    (( i < n )) && sleep "${HC_RETRY_WAIT:-5}"
+  done
+  rm -f "$err"
+  echo "KO|$kind: risposta non leggibile dopo $n tentativi (ultimo errore: ${ultimo:-nessun messaggio})"
+}
 hc_os_services() {
-  openstack compute service list -f json 2>/dev/null | hc_parse "servizi Nova"
-  openstack network agent list -f json 2>/dev/null | hc_parse "agenti Neutron"
-  if openstack volume service list -f json >/dev/null 2>&1; then openstack volume service list -f json 2>/dev/null | hc_parse "servizi Cinder"; fi
+  hc_os_list "servizi Nova" compute service list
+  hc_os_list "agenti Neutron" network agent list
+  hc_os_list "servizi Cinder" --opzionale volume service list
 }
 hc_galera() {
   local n out sz st
