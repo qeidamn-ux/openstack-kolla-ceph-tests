@@ -51,7 +51,7 @@ Opzioni:
   --dry-run              mostra cosa verrebbe eseguito e termina
   --record ID=STATO[:nota]  registra l'esito di un test manuale in un'esecuzione esistente
   --report               rigenera solo il verbale di un'esecuzione esistente (--run-id)
-  --cleanup RUNID        elimina le risorse di prova rimaste da un'esecuzione interrotta
+  --cleanup RUNID        elimina le risorse di prova rimaste da un'esecuzione (interrotta o gia' chiusa); esito in pulizia.txt
   --sweep                elimina tutte le risorse con prefisso os-acc- (chiede conferma)
   -h, --help
 EOF

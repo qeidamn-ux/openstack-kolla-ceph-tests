@@ -292,11 +292,14 @@ manual() {
 
 # ---------------------------------------------------------------- registro risorse e pulizia
 res_add() { echo "$1|$2" >>"$RUN_DIR/resources.txt"; }   # tipo|identificativo
-cleanup_run() {
-  local f=$1/resources.txt t i
-  [[ -s $f ]] || return 0
-  log "pulizia risorse di prova ($(wc -l <"$f") voci)"
-  tac "$f" | while IFS='|' read -r t i; do
+# FIX (blocco 16): il 4/12 in lab (run 0955) la pulizia ha lasciato 5 VM, reti, immagini e il progetto
+# member. Il registro veniva letto con "tac | while read": la prima voce nodefile lanciava ssh (via nx),
+# che leggeva lo standard input e si mangiava tutte le righe successive; il ciclo finiva senza errori.
+# Ora: il registro si legge dal descrittore 3 e ogni cancellazione ha stdin da /dev/null; l'esito di
+# ogni voce (OK, GIA' ASSENTE, KO con l'errore) va in pulizia.txt; alla fine si cercano le risorse col
+# prefisso del run ancora presenti. --cleanup funziona anche su un run gia' chiuso (resources.txt.done).
+cleanup_one() {   # cleanup_one TIPO IDENTIFICATIVO
+  local t=$1 i=$2 s
     case $t in
       server)   openstack server delete --wait "$i" ;;
       volume)   openstack volume set --state available "$i" 2>/dev/null; openstack volume delete --purge "$i" ;;
@@ -329,9 +332,47 @@ for x in json.load(sys.stdin).get("interfaces_info") or []: print(x.get("subnet_
       nodefile) nx "${i%%:*}" "rm -rf ${i#*:}" ;;
       localfile) rm -rf "$i" ;;
       massprefix) for s in $(openstack server list --name "^$i" -f value -c ID); do openstack server delete "$s"; done ;;
-    esac >/dev/null 2>&1 || true
+      *) echo "tipo di risorsa sconosciuto: $t"; return 2 ;;
+    esac
+}
+cleanup_rimaste() {   # cleanup_rimaste PREFISSO -> righe "tipo nome" delle risorse ancora presenti
+  local pre=$1 l t c k
+  local -a q=(
+    "server|server list --all-projects|Name" "volume|volume list --all-projects|Name"
+    "snapshot|volume snapshot list --all-projects|Name" "backup|volume backup list --all-projects|Name"
+    "image|image list|Name" "stack|stack list|Stack Name" "lb|loadbalancer list|name"
+    "router|router list|Name" "network|network list|Name" "sg|security group list|Name"
+    "keypair|keypair list|Name" "flavor|flavor list --all|Name" "project|project list|Name" "user|user list|Name")
+  for l in "${q[@]}"; do
+    IFS='|' read -r t c k <<<"$l"
+    # shellcheck disable=SC2086
+    openstack $c -f value -c "$k" </dev/null 2>/dev/null | grep -F -- "$pre" | sed "s/^/$t /"
   done
-  : >"$f.done"; mv "$f" "$f.done"
+}
+cleanup_run() {
+  local dir=$1 f=$1/resources.txt t i rc out n=0 ko=0 gia=0 rim pre pf=$1/pulizia.txt
+  # --cleanup su un run gia' chiuso: si rilegge il registro archiviato (le voci gia' cancellate risultano GIA' ASSENTE)
+  [[ -s $f ]] || f=$f.done
+  [[ -s $f ]] || return 0
+  pre=os-acc-$(basename "$dir" | tr -cd '0-9')
+  log "pulizia risorse di prova ($(wc -l <"$f") voci, esito in pulizia.txt)"
+  echo "# pulizia del $(date '+%F %T') da $(basename "$f")" >>"$pf"
+  while IFS='|' read -r t i <&3; do
+    [[ -n $t ]] || continue
+    n=$((n+1))
+    out=$(cleanup_one "$t" "$i" </dev/null 2>&1); rc=$?
+    if (( rc == 0 )); then echo "OK|$t|$i" >>"$pf"
+    elif grep -Eqi "no .*(found|exists)|not found|could not be found|does not exist|no such file|404" <<<"$out"; then
+      gia=$((gia+1)); echo "GIA' ASSENTE|$t|$i" >>"$pf"
+    else ko=$((ko+1)); echo "KO|$t|$i|rc=$rc|$(tr '\n' ' ' <<<"$out" | cut -c1-300)" >>"$pf"; fi
+  done 3< <(tac "$f")
+  rim=$(cleanup_rimaste "$pre")
+  { echo "# risorse con prefisso $pre ancora presenti:"; echo "${rim:-nessuna}"; } >>"$pf"
+  [[ $f == *.done ]] || mv "$f" "$f.done"
+  log "pulizia: $n voci, $((n-ko-gia)) cancellate, $gia gia' assenti, $ko non riuscite"
+  (( ko )) && warn "pulizia: $ko cancellazioni non riuscite (dettagli in $pf)"
+  [[ -z $rim ]] || warn "pulizia: risorse del run ancora presenti: $(wc -l <<<"$rim") (elenco in $pf; riprovare con --cleanup $(basename "$dir"))"
+  return 0
 }
 
 # ---------------------------------------------------------------- fixture OpenStack
