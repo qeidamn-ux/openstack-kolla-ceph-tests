@@ -625,9 +625,11 @@ t_LBA_03() {
   [[ -n ${LB_ID:-} ]] || return
   lba_router || { set_status ERROR "router per il VIP OVN non disponibile"; return; }
   local i vip names proto alg health
+  # FIX (blocco 15): per LBA-03 l'host delle VM non conta (il LB OVN distribuisce su qualunque chassis):
+  # gli host sono solo preferiti, cosi' un compute pieno non impedisce di provare il data-plane
   printf '#!/bin/sh\nwhile true; do echo -e "HTTP/1.1 200 OK\\r\\n\\r\\n$(hostname)" | nc -l -p 80; done &\n' >"$RUN_DIR/web.sh"
-  vm_up w1 --user-data "$RUN_DIR/web.sh" --host "${NODES[0]}" || { chk "creazione VM w1" false; return; }
-  vm_up w2 --user-data "$RUN_DIR/web.sh" --host "${NODES[1]}" || { chk "creazione VM w2" false; return; }
+  vm_up w1 --user-data "$RUN_DIR/web.sh" --host-preferito "${NODES[0]}" || { chk "creazione VM w1 ($LAST)" false; return; }
+  vm_up w2 --user-data "$RUN_DIR/web.sh" --host-preferito "${NODES[1]}" || { chk "creazione VM w2 ($LAST)" false; return; }
   # DAVE: --wait restituisce la VM ACTIVE ma l'indirizzo puo' non essere ancora
   # popolato; senza questa attesa vm_ip w2 era vuoto e il secondo membro non veniva creato.
   vm_wait_ssh w1 240; vm_wait_ssh w2 240
@@ -657,7 +659,7 @@ t_LBA_03() {
   # solo con hairpin_snat) e l'esito non contava: il LB poteva non inoltrare nulla e il test passava.
   # Ora un client separato (lbc, non membro) fa 10 richieste; con LBA_DATAPLANE=no resta informativo.
   names=""
-  if vm_up lbc --host "${NODES[2]:-${NODES[0]}}" && vm_wait_ssh lbc 240; then
+  if vm_up lbc --host-preferito "${NODES[2]:-${NODES[0]}}" && vm_wait_ssh lbc 240; then
     ev_run vip_da_client "10 richieste HTTP al VIP da lbc (non membro)" vm_exec lbc \
       "for k in 1 2 3 4 5 6 7 8 9 10; do http_proxy= https_proxy= all_proxy= no_proxy='*' wget -q -O- -T 4 http://$vip/; done 2>&1"
     names=$LAST

@@ -381,13 +381,16 @@ fx_all() { fx_image && fx_key && fx_sg && fx_net; }
 # Crea la VM, attende ACTIVE; imposta VM_ID. Il risultato e' in LAST.
 vm_up() {
   local name=$1; shift
-  local flavor=$FLAVOR_TINY img=$FX_IMG user=$FX_IMGUSER host="" net=$FX_NET extra=()
+  local flavor=$FLAVOR_TINY img=$FX_IMG user=$FX_IMGUSER host="" net=$FX_NET extra=() pref=0 args=("$@")
   while [[ $# -gt 0 ]]; do
     case $1 in
       --flavor) flavor=$2; shift 2;;
       --image) img=$2; shift 2;;
       --user) user=$2; shift 2;;
       --host) host=$2; shift 2;;
+      # FIX (blocco 15): host preferito, non obbligatorio: se la VM va in ERROR su quell'host (per esempio
+      # memoria esaurita) la si ricrea lasciando scegliere lo scheduler
+      --host-preferito) host=$2; pref=1; shift 2;;
       --net) net=$2; shift 2;;
       *) extra+=("$1"); shift;;
     esac
@@ -400,6 +403,10 @@ vm_up() {
   # FIX: con --host Nova salta i filtri dello scheduler e invia la richiesta al nova-compute di quell'host
   # anche se e' giu': la VM resta in BUILD per sempre. Prima si controlla il compute; se non e' pronto
   # il test risulta ERROR (ambiente non pronto), non FAIL.
+  if [[ -n $host ]] && (( pref )) && ! compute_up "$host"; then
+    info "VM $name: nova-compute su $host non e' enabled/up; la VM viene creata dove sceglie lo scheduler"
+    host=""; az=()
+  fi
   if [[ -n $host ]] && ! compute_up "$host"; then
     ev_run "compute_$host" "stato di nova-compute su $host" openstack compute service list --service nova-compute --host "$host"
     [[ -n ${T_ID:-} ]] && set_status ERROR "ambiente non pronto: nova-compute su $host non e' enabled/up (VM $name non creata)"
@@ -419,9 +426,40 @@ vm_up() {
   if [[ $VM_ST != ACTIVE ]]; then
     ev_run "vm_${name}_stato" "stato di $P-$name dopo la creazione ($VM_ST)" \
       openstack server show "$P-$name" -c status -c OS-EXT-SRV-ATTR:host -c fault -f yaml
-    LAST="VM $P-$name non ACTIVE: $VM_ST"; LAST_RC=1; return 1
+    # FIX (blocco 15): il 4/12 in lab il campo fault non e' comparso (solo status ERROR e host null) e il
+    # motivo non si vedeva. Si salvano anche gli eventi dell'istanza: per un admin contengono il
+    # messaggio e il traceback (per esempio NoValidHost dallo scheduler).
+    ev_run "vm_${name}_motivo" "eventi e motivo dell'errore di $P-$name" vm_motivo "$name"
+    local mot; mot=$(grep -Eo "No valid host[^.\"']*" <<<"$LAST" | head -n1)
+    [[ -n $mot ]] || mot=$(grep -Eo "(Insufficient [^\"']*|[A-Za-z.]+(Error|Exception|Failed): [^\"']{0,120})" <<<"$LAST" | head -n1)
+    if (( pref )) && [[ $VM_ST == ERROR ]]; then
+      info "VM $name: creazione su $host fallita (${mot:-motivo non disponibile}); nuovo tentativo con l'host scelto dallo scheduler"
+      vm_down "$name"
+      local a=() i=0
+      while (( i < ${#args[@]} )); do
+        if [[ ${args[i]} == --host-preferito ]]; then i=$((i+2)); else a+=("${args[i]}"); i=$((i+1)); fi
+      done
+      vm_up "$name" "${a[@]}"; return
+    fi
+    LAST="VM $P-$name non ACTIVE: $VM_ST${mot:+ ($mot)}"; LAST_RC=1; return 1
   fi
   LAST=${VM_ID[$name]}; LAST_RC=0; return 0
+}
+# vm_motivo NOME: fault e azioni dell'istanza con il loro esito (eventi con traceback, visibili da admin)
+vm_motivo() {
+  local r
+  openstack server show "$P-$1" -f json 2>/dev/null | python3 -c 'import json,sys
+d=json.load(sys.stdin); f=d.get("fault")
+print("fault:", json.dumps(f, ensure_ascii=False) if f else "(assente)")' 2>/dev/null
+  for r in $(openstack server event list "$P-$1" -f value -c "Request ID" 2>/dev/null); do
+    echo "--- evento $r"
+    openstack server event show "$P-$1" "$r" -f json 2>/dev/null | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+print("azione:", d.get("action"), "| messaggio:", d.get("message"))
+for e in d.get("events") or []:
+    print("  ", e.get("event"), e.get("result"), (e.get("traceback") or "").strip().splitlines()[-1:] )' 2>/dev/null
+  done
+  return 0
 }
 # vm_build_done NOME: 0 quando la VM e' ACTIVE o ERROR (stato in VM_ST), 1 mentre e' in BUILD
 vm_build_done() { VM_ST=$(openstack server show "$P-$1" -f value -c status 2>/dev/null); [[ $VM_ST == ACTIVE || $VM_ST == ERROR ]]; }
