@@ -379,6 +379,10 @@ t_CMP_11() {
   chk "la quarta VM fallisce" last_rc
   evo quarta server show "$P-aa4" -f value -c status -c fault
   chk "quarta VM in ERROR (nessun host valido)" last_has 'ERROR'
+  # FIX (blocco 14): le VM del gruppo anti-affinity restavano fino alla pulizia finale. In lab il 4/12
+  # MSK-04 ha provato a spostare aa1 da node01 (impossibile: gli altri due host hanno gia' aa2 e aa3)
+  # e ha contato aa4 (in ERROR per scelta di questo test) come "VM in errore".
+  for i in 1 2 3 4; do vm_down "aa$i"; done
 }
 
 reg CMP-12 L3 mut heavy

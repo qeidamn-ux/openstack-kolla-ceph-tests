@@ -599,6 +599,25 @@ t_LBA_02() {
   chk "provisioning_status ACTIVE" test "$LAST" == ACTIVE
 }
 
+# diagnosi del data-plane di LBA-03 (blocco 14): separa "backend che non rispondono" da "LB che non inoltra"
+lba03_diagnosi() {   # lba03_diagnosi VIP
+  local vip=$1 i ip ok=0 nid c=${CONTROLS[0]:-${NODES[0]}}
+  for i in w1 w2; do
+    ip=$(vm_ip "$i")
+    ev_run "diretto_$i" "richiesta HTTP diretta da lbc al membro $i ($ip:80), senza LB" vm_exec lbc \
+      "http_proxy= https_proxy= all_proxy= no_proxy='*' wget -q -O- -T 4 http://$ip/ 2>&1"
+    if grep -q "$i" <<<"$LAST"; then ok=$((ok+1)); info "membro $i ($ip) risponde direttamente al client"
+    else info "membro $i ($ip) NON risponde direttamente al client: ${LAST:0:120}"; fi
+  done
+  nid=$(openstack network show "$FX_NETID" -f value -c id 2>/dev/null)
+  evn "$c" ovn_lb "docker exec ovn_nb_db ovn-nbctl --no-leader-only lb-list; echo '--- load balancer sullo switch neutron-$nid'; docker exec ovn_nb_db ovn-nbctl --no-leader-only ls-lb-list neutron-$nid"
+  evn "$c" ovn_service_monitor "docker exec ovn_sb_db ovn-sbctl --no-leader-only --columns=ip,port,logical_port,status list service_monitor"
+  if (( ok == 2 )); then
+    note "diagnosi LBA-03: i membri rispondono direttamente al client ma non tramite il VIP $vip: l'inoltro del load balancer OVN non funziona (vedere ovn_lb e ovn_service_monitor)"
+  else
+    note "diagnosi LBA-03: $((2-ok)) membri su 2 non rispondono nemmeno direttamente: web server dei membri o security group, non il load balancer"
+  fi
+}
 reg LBA-03 L3 mut octavia
 t_LBA_03() {
   lba_ready || return
@@ -642,6 +661,10 @@ t_LBA_03() {
     ev_run vip_da_client "10 richieste HTTP al VIP da lbc (non membro)" vm_exec lbc \
       "for k in 1 2 3 4 5 6 7 8 9 10; do http_proxy= https_proxy= all_proxy= no_proxy='*' wget -q -O- -T 4 http://$vip/; done 2>&1"
     names=$LAST
+    # FIX (blocco 14): in lab il 4/12 il VIP non rispondeva e dalle evidenze non si capiva se
+    # mancassero i backend o l'inoltro del LB. Se il VIP non risponde a tutte le richieste, il client
+    # interroga direttamente i membri e si salvano load balancer e service monitor di OVN.
+    if ! grep -q "w1" <<<"$names" || ! grep -q "w2" <<<"$names"; then lba03_diagnosi "$vip"; fi
   fi
   vm_down lbc
   echo "$names" >"$T_DIR/${T_ID}_risposte.txt"; echo "$T_DIR/${T_ID}_risposte.txt" >>"$T_DIR/files.lst"

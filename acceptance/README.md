@@ -115,6 +115,11 @@ Il runner ne stampa le istruzioni nel file `<ID>_istruzioni.txt` e le include ne
 | MSK-06 | `docker kill nova_compute` e verifica del riavvio da parte di Docker | il `04` non installa il processmonitor |
 | MSK-05 | crash simulato con `kill -9` del processo qemu dell'istanza (evento `LIFECYCLE/STOPPED_FAILED`); distingue "notifica ignorata da Masakari" da "VM non ripartita" | `virsh destroy` genera `STOPPED_DESTROYED`, che masakari-engine ignora per costruzione |
 | MSK-02, MSK-05, MSK-07..13 | controllano che nessun host del segmento sia `on_maintenance=True`; in MSK-05 e nello scenario del guasto di un nodo e' ERROR "ambiente non pronto" con il comando di ripristino | Masakari non protegge un host rimasto in manutenzione dopo una notifica precedente |
+| MSK-04 | conta solo le VM finite in ERROR durante lo svuotamento e salva il motivo di ogni migrazione rifiutata; CMP-11 cancella le sue VM anti-affinity a fine test | in lab aa1 (anti-affinity) non poteva lasciare node01 e aa4 era in ERROR per scelta di CMP-11 |
+| MSK-06 | accetta il riavvio del container da Docker o da systemd (`kolla-nova_compute-container.service`): conta il nuovo avvio, non `RestartCount` | con i container gestiti da systemd `RestartCount` non cambia |
+| LBA-03 | se il VIP non risponde, il client interroga direttamente i membri e salva `lb-list` e `service_monitor` di OVN: la nota distingue "LB che non inoltra" da "backend che non rispondono" | diagnosi del data-plane |
+| SCR-01 | con Octavia nel catalogo la porta 9876 (API load-balancer) e' prevista | porta nuova da quando c'e' Octavia |
+| OPS-02 | il file di backup deve essere scritto da questo backup (piu' recente dell'inizio del test) | un backup vecchio rendeva OK il controllo anche con il playbook tutto skipped |
 | **LBA-01..05** | provider configurabile (`LB_PROVIDER=ovn`, default); con OVN: TCP + `SOURCE_IP_PORT` + health TCP, rotta al VIP via gateway e FIP sulla porta VIP; `LBA-04` diventa SKIP | il cloud usa Octavia con provider OVN, senza amphora e senza `ROUND_ROBIN` |
 | **MSK-14** (nuovo) | esegue `04_masakari.sh --verify [--accept-no-fencing]` e controlla lo stato del fencing | la Fase A senza fencing va registrata, non trasformata in FAIL |
 | MSK-09 | se il fencing non e' attivo registra `LIMITE` invece di rimanere MANUALE | in Fase A il test fisico di fencing non e' eseguibile |

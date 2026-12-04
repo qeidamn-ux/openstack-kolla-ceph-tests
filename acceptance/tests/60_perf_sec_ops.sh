@@ -174,7 +174,12 @@ scr01_classify() {  # stdin: righe "indirizzo:porta processo" -> righe "porta_no
 }
 reg SCR-01 L4 safe
 t_SCR_01() {
-  local n bad="" out
+  local n bad="" out ALLOWED_PORTS=$ALLOWED_PORTS
+  # FIX (blocco 14): con Octavia l'API load-balancer ascolta sulla 9876 (haproxy sul VIP e
+  # octavia_api sui nodi). Se Octavia e' nel catalogo la porta e' prevista anche se manca in ALLOWED_PORTS.
+  if [[ " $ALLOWED_PORTS " != *" 9876 "* ]] && openstack endpoint list --service load-balancer -f value -c ID 2>/dev/null | grep -q .; then
+    ALLOWED_PORTS+=" 9876"; info "Octavia presente: porta 9876 (API load-balancer) aggiunta alle porte previste"
+  fi
   for n in "${NODES[@]}"; do
     evn "$n" ss "ss -H -tlnp | awk '{p=\$6; sub(/^users:\\(\\(\"/,\"\",p); sub(/\".*/,\"\",p); print \$4, p}' | sort -u"
     out=$(scr01_classify <<<"$LAST" | sort -un | awk -v n="$n" '{printf "%s:%s(%s su %s) ", n, $1, $3, $2}')
@@ -315,7 +320,8 @@ t_OPS_01() {
 
 reg OPS-02 L4 mut
 t_OPS_02() {
-  local d
+  local d t0
+  t0=$(nx "$KOLLA_HOST" "date +%s" 2>/dev/null); t0=${t0:-$(date +%s)}
   evk abilitato "grep -E '^[[:space:]]*enable_mariabackup[[:space:]]*:' $KOLLA_ETC/globals.yml || echo 'enable_mariabackup non impostato (default: no)'"
   EV_TIMEOUT=1800 evk backup "kolla-ansible mariadb-backup -i $MULTINODE --configdir $KOLLA_ETC 2>&1 | tail -n 30"
   chk "comando di backup terminato" last_rc0
@@ -326,10 +332,12 @@ t_OPS_02() {
   for d in "${CONTROLS[@]}"; do
     # FIX: la 2025.1 scrive i backup in sottocartelle full-<data>-<n>/incr-...: si cercano i file reali
     # (oltre 1 KiB, cosi' last_full_file non conta) in tutto il volume, qualunque sia la struttura
-    evn "$d" "files" "mp=\$(docker volume inspect mariadb_backup -f '{{.Mountpoint}}' 2>/dev/null) && [ -n \"\$mp\" ] && find \"\$mp\" -type f -size +1k -printf '%TY-%Tm-%Td %TH:%TM %s %P\\n' 2>&1 | sort | tail -n 5"
-    last_has '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' && break
+    # FIX (blocco 14): contano solo i file scritti da QUESTO backup. Il 4/12 in lab il playbook ha
+    # saltato tutto (enable_mariabackup assente) ma "file di backup presente" era OK per un backup del 3/12.
+    evn "$d" "files" "mp=\$(docker volume inspect mariadb_backup -f '{{.Mountpoint}}' 2>/dev/null) && [ -n \"\$mp\" ] && { echo '--- scritti da questo backup'; find \"\$mp\" -type f -size +1k -newermt @$t0 -printf '%TY-%Tm-%Td %TH:%TM %s %P\\n' 2>&1 | sort | tail -n 5; echo '--- ultimi file nel volume'; find \"\$mp\" -type f -size +1k -printf '%TY-%Tm-%Td %TH:%TM %s %P\\n' 2>&1 | sort | tail -n 3; }"
+    [[ -n $(sed -n '/^--- scritti/,/^--- ultimi/p' <<<"$LAST" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} ') ]] && break
   done
-  chk "file di backup presente" last_has '^[0-9]{4}-[0-9]{2}-[0-9]{2} '
+  chk "file di backup scritto da questo backup" bash -c '[[ -n $(sed -n "/^--- scritti/,/^--- ultimi/p" <<<"$1" | grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2} ") ]]' _ "$LAST"
 }
 
 reg OPS-03 L4 man

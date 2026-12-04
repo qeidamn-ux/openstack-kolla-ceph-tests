@@ -145,7 +145,7 @@ t_MSK_03() {
 reg MSK-04 L3 mut
 t_MSK_04() {
   msk_ready || return
-  local a=${COMPUTES[0]} v ids i errs left
+  local a=${COMPUTES[0]} v ids i errs left err0 nuove vms
   fx_all || { set_status ERROR "fixture non disponibili"; return; }
   msk_vm d1 "$a"; msk_vm d2 "$a"
   evo vol volume create --size 1 -f value -c id "$P-vdrain"; v=$LAST; res_add volume "$v"
@@ -159,18 +159,28 @@ t_MSK_04() {
   # migrano a caldo): "left" restava > 0 e in esercizio si spostavano VM non di prova.
   # Ora si svuotano solo le VM ACTIVE del collaudo; le altre sono elencate in evidenza.
   ev_run vm_sul_nodo "VM presenti su $a prima dello svuotamento" openstack server list --host "$a" --all-projects -f value -c ID -c Name -c Status
-  ids=$(awk -v p="$P-" 'index($2,p)==1 && $3=="ACTIVE"{print $1}' <<<"$LAST")
+  ids=$(awk -v p="$P-" 'index($2,p)==1 && $3=="ACTIVE"{print $1}' <<<"$LAST"); vms=$LAST
   info "VM non del collaudo su $a (non spostate): $(awk -v p="$P-" 'index($2,p)!=1{print $2"("$3")"}' <<<"$LAST" | tr '\n' ' ')"
   chk "VM del collaudo da svuotare presenti su $a" test -n "$ids"
+  # FIX (blocco 14): si confrontano solo le VM in ERROR comparse durante lo svuotamento (prima contava
+  # anche aa4, messa in ERROR apposta da CMP-11) e ogni migrazione rifiutata lascia in evidenza il motivo
+  err0=$(openstack server list --all-projects --status ERROR -f value -c ID 2>/dev/null | sort)
   errs=0
-  for i in $ids; do openstack server migrate --live-migration "$i" >/dev/null 2>&1 || errs=$((errs+1)); done
+  for i in $ids; do
+    if ! openstack server migrate --live-migration "$i" >/dev/null 2>"$T_DIR/migra_err.txt"; then
+      errs=$((errs+1))
+      ev_run "rifiutata_$i" "migrazione rifiutata: $(awk -v id="$i" '$1==id{print $2}' <<<"$vms")" cat "$T_DIR/migra_err.txt"
+    fi
+  done
+  rm -f "$T_DIR/migra_err.txt"
   wait_for 600 5 bash -c "[[ -z \$(openstack server list --host '$a' --all-projects -f value -c ID -c Status | grep -E 'MIGRATING') ]]"
   left=0; [[ -n $ids ]] && left=$(openstack server list --host "$a" --all-projects -f value -c ID | grep -cxF "$ids")
   evo riabilita compute service set --enable "$a" nova-compute
   chk "richieste di migrazione accettate (rifiutate: $errs)" test "$errs" -eq 0
   chk "nessuna VM del collaudo resta su $a (restano: $left)" test "$left" -eq 0
-  evo errori server list --all-projects --status ERROR -f value -c Name
-  chk "nessuna VM in errore" last_not "$P-"
+  evo errori server list --all-projects --status ERROR -f value -c ID -c Name
+  nuove=$(awk 'NR==FNR{v[$1]=1; next} !($1 in v){print $2}' <(printf '%s\n' "$err0") <(printf '%s\n' "$LAST") | grep -v '^$' | paste -sd' ')
+  chk "nessuna VM finita in ERROR durante lo svuotamento${nuove:+ ($nuove)}" test -z "$nuove"
   sleep 3
   # FIX: il file e' scritto da root (sudo sh): la lettura senza sudo dava "Permission denied" e il gap non
   # veniva misurato (KO anche con I/O regolare)
@@ -262,26 +272,35 @@ msk_vm_back() {   # msk_vm_back NOME ISTANZA_LIBVIRT
 }
 
 reg MSK-06 L3 intr
-# nel deploy non c'e' il processmonitor: un processo morto lo riporta su la politica di restart di Docker
-msk_restarted() { local c r; read -r c r < <(nx "$1" "docker inspect -f '{{.RestartCount}} {{.State.Running}}' nova_compute"); [[ ${c:-0} -gt $2 && $r == true ]]; }
+# nel deploy non c'e' il processmonitor: un processo morto lo riporta su chi gestisce il container.
+# FIX (blocco 14): nelle versioni recenti di Kolla i container possono essere gestiti da unita' systemd
+# (kolla-<nome>-container.service): il riavvio lo fa systemd e RestartCount di Docker resta invariato.
+# In lab il 4/12 nova_compute era ripartito (servizio up, heartbeat recente) ma il test dava KO perche'
+# guardava solo RestartCount. Ora conta un nuovo avvio del container (StartedAt cambiato e in esecuzione), da
+# chiunque sia fatto, e l'evidenza registra chi lo gestisce.
+msk_restarted() { local s r; read -r s r < <(nx "$1" "docker inspect -f '{{.State.StartedAt}} {{.State.Running}}' nova_compute"); [[ -n $s && $s != "$2" && $r == true ]]; }
+msk_compute_up() { [[ $(openstack compute service list --service nova-compute --host "$1" -f value -c State 2>/dev/null) == up ]]; }
 t_MSK_06() {
   msk_ready || return
-  local a=${COMPUTES[0]} rc0
-  rc0=$(nx "$a" "docker inspect -f '{{.RestartCount}}' nova_compute")
-  # FIX: Docker tratta "docker kill" come un arresto manuale e non applica la restart policy;
+  local a=${COMPUTES[0]} st0 chi
+  evn "$a" gestore "docker inspect -f 'StartedAt={{.State.StartedAt}} RestartCount={{.RestartCount}} restart_policy={{.HostConfig.RestartPolicy.Name}}' nova_compute; systemctl list-units --all --no-legend --plain 'kolla-nova_compute*' 2>/dev/null; true"
+  st0=$(grep -o 'StartedAt=[^ ]*' <<<"$LAST" | cut -d= -f2)
+  chi=$(grep -q 'kolla-nova_compute' <<<"$LAST" && echo "systemd (kolla-nova_compute-container.service)" || echo "restart policy di Docker ($(grep -o 'restart_policy=[^ ]*' <<<"$LAST" | cut -d= -f2))")
+  # Docker tratta "docker kill" come un arresto manuale e non applica la restart policy;
   # un crash vero si simula con SIGKILL al processo principale del container
   evn "$a" kill_compute "kill -9 \$(docker inspect -f '{{.State.Pid}}' nova_compute)"
   chk "processo principale di nova_compute terminato (SIGKILL)" last_rc0
-  if wait_for 240 5 msk_restarted "$a" "${rc0:-0}"; then
-    chk "nova_compute riavviato da Docker (${WAITED}s)" true; metric "riavvio_processo" "$WAITED" s
+  if wait_for 240 5 msk_restarted "$a" "${st0:-x}"; then
+    chk "nova_compute riavviato automaticamente da $chi (${WAITED}s)" true; metric "riavvio_processo" "$WAITED" s
   else
-    chk "nova_compute riavviato da Docker entro 240 s" false
-    nx "$a" "docker start nova_compute" >/dev/null 2>&1   # ripristino
+    chk "nova_compute riavviato automaticamente entro 240 s (gestore: $chi)" false
+    nx "$a" "systemctl start kolla-nova_compute-container.service 2>/dev/null || docker start nova_compute" >/dev/null 2>&1   # ripristino
   fi
-  sleep 10
+  evn "$a" dopo "docker inspect -f 'StartedAt={{.State.StartedAt}} RestartCount={{.RestartCount}} Running={{.State.Running}}' nova_compute"
+  wait_for 180 5 msk_compute_up "$a"
   evo servizio compute service list --service nova-compute -f json
   chk "nova-compute su $a risulta up" test "$(pyj "len([x for x in d if x['Host']=='$a' and x['State']=='up'])")" -eq 1
-  note "nessun processmonitor nel deploy (container hacluster + hostmonitor + instancemonitor): il riavvio del processo e' della politica di restart di Docker"
+  note "nessun processmonitor nel deploy (container hacluster + hostmonitor + instancemonitor): il riavvio del processo e' compito di $chi"
 }
 
 reg MSK-09 L5 man bm
