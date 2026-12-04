@@ -500,6 +500,15 @@ print("azione:", d.get("action"), "| messaggio:", d.get("message"))
 for e in d.get("events") or []:
     print("  ", e.get("event"), e.get("result"), (e.get("traceback") or "").strip().splitlines()[-1:] )' 2>/dev/null
   done
+  # FIX (blocco 17): in lab il 4/12 (run 1203) fault assente ed eventi "Success" senza traceback, mentre
+  # nova-compute aveva PortBindingFailed su tutti e tre i nodi: si cerca l'eccezione nei log dei compute
+  local id n e
+  id=$(openstack server show "$P-$1" -f value -c id 2>/dev/null)
+  [[ -n $id ]] || return 0
+  for n in "${COMPUTES[@]}"; do
+    e=$(nx "$n" "grep -h '$id' ${NOVA_LOG_DIR:-/var/log/kolla/nova}/nova-compute.log 2>/dev/null | grep ' ERROR ' | grep -Eo '[A-Za-z_.]+(Exception|Error|Failed): .*' | tail -n1" </dev/null 2>/dev/null)
+    [[ -n $e ]] && echo "nova-compute $n: $e"
+  done
   return 0
 }
 # vm_build_done NOME: 0 quando la VM e' ACTIVE o ERROR (stato in VM_ST), 1 mentre e' in BUILD

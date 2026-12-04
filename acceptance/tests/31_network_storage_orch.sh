@@ -613,7 +613,31 @@ lba03_diagnosi() {   # lba03_diagnosi VIP
   evn "$c" ovn_lb "docker exec ovn_nb_db ovn-nbctl --no-leader-only lb-list; echo '--- load balancer sullo switch neutron-$nid'; docker exec ovn_nb_db ovn-nbctl --no-leader-only ls-lb-list neutron-$nid"
   evn "$c" ovn_service_monitor "docker exec ovn_sb_db ovn-sbctl --no-leader-only --columns=ip,port,logical_port,status list service_monitor"
   if (( ok == 2 )); then
-    note "diagnosi LBA-03: i membri rispondono direttamente al client ma non tramite il VIP $vip: l'inoltro del load balancer OVN non funziona (vedere ovn_lb e ovn_service_monitor)"
+    # FIX (blocco 17): in lab il 4/12 (run 1228) membri raggiungibili e service_monitor online, ma il VIP in
+    # timeout; in produzione il 2/12 lo stesso scenario passava. Si raccoglie quanto serve per distinguere
+    # "ARP del VIP senza risposta" (porta VIP DOWN/unbound, NB_Global ignore_lsp_down) da "NAT/conntrack".
+    local vp vmac lp lmac lip arp
+    vp=$(openstack loadbalancer show "$LB_ID" -f value -c vip_port_id 2>/dev/null)
+    ev_run porta_vip "porta del VIP $vip: stato, binding e MAC" openstack port show "$vp" -f yaml -c id -c status -c device_owner -c binding_host_id -c binding_vif_type -c mac_address -c fixed_ips
+    vmac=$(grep -Eo '([0-9a-f]{2}:){5}[0-9a-f]{2}' <<<"$LAST" | head -n1)
+    evn "$c" ovn_porta_vip "echo '--- lsp-get-up / lsp-get-addresses / lsp-get-type $vp'; docker exec ovn_nb_db ovn-nbctl --no-leader-only lsp-get-up $vp; docker exec ovn_nb_db ovn-nbctl --no-leader-only lsp-get-addresses $vp; docker exec ovn_nb_db ovn-nbctl --no-leader-only lsp-get-type $vp; echo '--- NB_Global options'; docker exec ovn_nb_db ovn-nbctl --no-leader-only get NB_Global . options; echo '--- chassis'; docker exec ovn_sb_db ovn-sbctl --no-leader-only --columns=name,hostname list Chassis"
+    ev_run arp_client "tabella ARP di lbc dopo una richiesta al VIP" vm_exec lbc \
+      "http_proxy= https_proxy= all_proxy= no_proxy='*' wget -q -O /dev/null -T 3 http://$vip/ 2>/dev/null; cat /proc/net/arp"
+    arp=$(awk -v v="$vip" '$1==v{print $4}' <<<"$LAST")
+    read -r lp lmac < <(openstack port list --server "$P-lbc" -f value -c ID -c "MAC Address" 2>/dev/null | head -n1)
+    lip=$(vm_ip lbc)
+    if [[ -n $lp && -n $lmac && -n $vmac ]]; then
+      # ovn-trace legge il DB sud dai remote del cluster (quelli di ovn-controller): sul socket locale di un
+      # follower non si collegherebbe; timeout per non bloccare il test
+      local sb="sb=\$(docker exec openvswitch_vswitchd ovs-vsctl get Open_vSwitch . external_ids:ovn-remote | tr -d '\"'); timeout 30 docker exec ovn_sb_db ovn-trace --db=\"\$sb\""
+      evn "$c" ovn_trace_arp "$sb --minimal neutron-$nid 'inport==\"$lp\" && eth.src==$lmac && eth.dst==ff:ff:ff:ff:ff:ff && arp.op==1 && arp.sha==$lmac && arp.spa==$lip && arp.tha==00:00:00:00:00:00 && arp.tpa==$vip' 2>&1 | tail -n 40"
+      evn "$c" ovn_trace_tcp "$sb --minimal --ct=new neutron-$nid 'inport==\"$lp\" && eth.src==$lmac && eth.dst==$vmac && ip4.src==$lip && ip4.dst==$vip && ip.ttl==64 && tcp.src==40000 && tcp.dst==80' 2>&1 | tail -n 40"
+    fi
+    if [[ -z $arp || $arp == 00:00:00:00:00:00 ]]; then
+      note "diagnosi LBA-03: i membri rispondono direttamente ma il client non risolve il MAC del VIP $vip (ARP senza risposta): vedere porta_vip e ovn_porta_vip (porta DOWN, ignore_lsp_down) e ovn_trace_arp"
+    else
+      note "diagnosi LBA-03: il client risolve il MAC del VIP $vip ($arp) ma le connessioni non arrivano ai membri: NAT/conntrack del load balancer OVN sul nodo, vedere ovn_trace_tcp, ovn_lb e ovn_service_monitor"
+    fi
   else
     note "diagnosi LBA-03: $((2-ok)) membri su 2 non rispondono nemmeno direttamente: web server dei membri o security group, non il load balancer"
   fi
