@@ -53,6 +53,16 @@ yaml_ok(){ [ "$HAVE_YAML" = 1 ] && python3 -c "import yaml,sys; yaml.safe_load(o
 yaml_err(){ python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$1" 2>&1; }
 # dir temporanea PRIVATA (niente collisioni /tmp fra root e utente)
 TD="$(mktemp -d)"; trap 'rm -rf "$TD"' EXIT
+# FIX (blocco 19): install.sh e run_all.sh lanciano questo controllo con l'ambiente dell'operatore. Il 7/12 in
+# lab LAB_MODE=1 esportato e il topology.conf reale (10.0.110.x) nella cartella del deploy davano 3 FAIL
+# falsi (bond 802.3ad e MAC "sul ferro", SELF di node02 su 10.0.10.12). I controlli verificano gli script
+# con i valori di default: si lavora su una copia del deploy senza topology.conf, ifaces.conf e
+# secrets.conf dell'operatore, e senza le variabili di modalita' ereditate (i test le impostano da soli).
+unset LAB_MODE LAB_KVM TOPOLOGY_CONF IFACES_CONF TOPO_FORCE_SELF
+mkdir -p "$TD/deploy"
+tar -C "$DEPLOY_DIR" --exclude=./.git --exclude='./logs-*' --exclude=./topology.conf --exclude=./ifaces.conf \
+  --exclude=./secrets.conf -cf - . | tar -C "$TD/deploy" -xf -
+DEPLOY_DIR="$TD/deploy"
 
 # imposta i ruoli di una fase e ri-deriva (usa la vera topo_derive della lib)
 set_phase() {

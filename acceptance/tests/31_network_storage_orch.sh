@@ -634,7 +634,9 @@ lba03_diagnosi() {   # lba03_diagnosi VIP
       # (porta OVN_SB_PORT, default 6642) sugli stessi indirizzi.
       local sb="sb=\$(docker exec openvswitch_vswitchd ovs-vsctl get Open_vSwitch . external_ids:ovn-remote | tr -d '\"' | sed -E 's/:(16641|${OVN_SB_RELAY_PORT:-16641})(,|\$)/:${OVN_SB_PORT:-6642}\2/g'); timeout 30 docker exec ovn_sb_db ovn-trace --db=\"\$sb\""
       evn "$c" ovn_trace_arp "$sb --minimal neutron-$nid 'inport==\"$lp\" && eth.src==$lmac && eth.dst==ff:ff:ff:ff:ff:ff && arp.op==1 && arp.sha==$lmac && arp.spa==$lip && arp.tha==00:00:00:00:00:00 && arp.tpa==$vip' 2>&1 | tail -n 40"
-      evn "$c" ovn_trace_tcp "$sb --minimal --ct=new neutron-$nid 'inport==\"$lp\" && eth.src==$lmac && eth.dst==$vmac && ip4.src==$lip && ip4.dst==$vip && ip.ttl==64 && tcp.src==40000 && tcp.dst==80' 2>&1 | tail -n 40"
+      # FIX (blocco 21): senza --lb-dst ovn-trace si ferma a ct_lb_mark; con il primo membro segue il pacchetto
+      # dopo il DNAT fino alla porta di uscita
+      evn "$c" ovn_trace_tcp "$sb --minimal --ct=new --lb-dst=$(vm_ip w1):80 neutron-$nid 'inport==\"$lp\" && eth.src==$lmac && eth.dst==$vmac && ip4.src==$lip && ip4.dst==$vip && ip.ttl==64 && tcp.src==40000 && tcp.dst==80' 2>&1 | tail -n 40"
     fi
     if [[ -z $arp || $arp == 00:00:00:00:00:00 ]]; then
       note "diagnosi LBA-03: i membri rispondono direttamente ma il client non risolve il MAC del VIP $vip (ARP senza risposta): vedere porta_vip e ovn_porta_vip (porta DOWN, ignore_lsp_down) e ovn_trace_arp"
@@ -652,7 +654,10 @@ lba03_routed() {   # lba03_routed VIP
   local vip=$1 gw rid nid sid
   LBA03_ROUTED=""
   gw=$(openstack subnet show "$FX_SUB" -f value -c gateway_ip 2>/dev/null)
-  rid=$(openstack port list -f value -c device_id --fixed-ip subnet="$FX_SUB",ip-address="$gw" 2>/dev/null | head -n1)
+  # FIX (blocco 21): "port list" non ha la colonna device_id (il 7/12 in lab rid era vuoto e il passo veniva
+  # saltato anche con il router presente): si prende la porta del gateway e poi il suo device_id
+  local gp; gp=$(openstack port list -f value -c ID --fixed-ip subnet="$FX_SUB",ip-address="$gw" 2>/dev/null | head -n1)
+  [[ -n $gp ]] && rid=$(openstack port show "$gp" -f value -c device_id 2>/dev/null)
   [[ -n $rid ]] || { info "nessun router sulla subnet del VIP: client su un'altra subnet non provato"; return 1; }
   evo rete_client2 network create "$P-lbnet2" -f value -c id; nid=$LAST
   [[ $LAST_RC == 0 && -n $nid ]] || return 1

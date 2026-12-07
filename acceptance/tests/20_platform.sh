@@ -54,7 +54,12 @@ reg CEPH-03 L2 safe
 t_CEPH_03() {
   local n
   evc orch_ps 'ceph orch ps'
-  chk "nessun demone in errore o fermo" last_not '(error|stopped|unknown)'
+  # FIX (blocco 21): la ricerca di "unknown" in tutta la tabella trovava la colonna VERSION ("<unknown>" per
+  # mon.node01 e crash.node03 il 7/12 in lab, con tutti i demoni running): ora conta solo lo stato
+  evc orch_ps_stato 'ceph orch ps -f json'
+  chk "nessun demone in errore o fermo" bash -c 'python3 -c "import json,sys
+d=json.loads(sys.argv[1]); bad=[x.get(\"daemon_type\",\"\")+\".\"+x.get(\"daemon_id\",\"\")+\"=\"+str(x.get(\"status_desc\")) for x in d if x.get(\"status_desc\")!=\"running\"]
+print(\" \".join(bad)); sys.exit(1 if bad else 0)" "$1"' _ "$LAST"
   for n in "${NODES[@]}"; do
     evn "$n" ceph_target 'systemctl is-enabled ceph.target'
     chk "$n: ceph.target abilitato" last_has '^enabled'
@@ -170,10 +175,28 @@ t_CEPH_12() {
   n=$(other_node)
   # FIX: "ceph orch ps" usa la cache di cephadm (colonna REFRESHED) e dopo il riavvio di Docker mostrava
   # ancora "running": il test passava in 0 s. Ora si confrontano i container Ceph sul nodo prima e dopo.
+  # FIX (blocco 20): precondizioni. Il riavvio di Docker si fa solo con tutti i mon nel quorum e senza processi
+  # Ceph orfani sul nodo; altrimenti il test non tocca nulla (ERROR con il motivo).
+  local orf q
+  orf="echo \"container=\$(docker ps -q --filter name=ceph- | wc -l) docker-init=\$(pgrep -fc '[d]ocker-init -- /usr/bin/ceph-')\"; ps -o pid,ppid,lstart,args -p \$(pgrep -fd, '[d]ocker-init -- /usr/bin/ceph-') 2>/dev/null | cut -c1-160"
+  evc quorum_prima "ceph mon stat"
+  q=$LAST
+  if ! [[ $q =~ e[0-9]+:\ ([0-9]+)\ mons ]] || ! grep -Eq "quorum ([^ ]+,){$(( ${BASH_REMATCH[1]:-1} - 1 ))}[^ ,]+" <<<"$q"; then
+    set_status ERROR "non tutti i mon sono nel quorum: riavvio di Docker non eseguito ($q)"; return
+  fi
+  evn "$n" orfani_prima "$orf"
+  if ! [[ $LAST =~ container=([0-9]+)\ docker-init=([0-9]+) ]] || (( BASH_REMATCH[2] > BASH_REMATCH[1] )); then
+    set_status ERROR "processi Ceph orfani gia' presenti su $n: riavvio di Docker non eseguito (vedere orfani_prima)"; return
+  fi
   evn "$n" ceph_prima "docker ps --filter name=ceph- --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}}'"
   before=$LAST
   chk "container Ceph presenti su $n prima della prova" test -n "$before"
-  evn "$n" docker_restart 'systemctl restart docker; sleep 5; systemctl is-active docker'
+  # FIX (blocco 20): il 7/12 in lab (deploy con il drop-in Ceph PartOf=docker.service) CEPH-12 e' rimasto
+  # fermo oltre 20 minuti dentro "systemctl restart docker". Ora il comando ha un limite di
+  # CEPH12_RESTART_TIMEOUT secondi (default 300); se lo supera si salvano i job di systemd ancora in coda
+  # e lo stato delle unita', e il test prosegue (fallisce se docker non e' attivo).
+  evn "$n" docker_restart "timeout ${CEPH12_RESTART_TIMEOUT:-300} systemctl restart docker; echo \"rc=\$?\"; sleep 5; systemctl is-active docker; echo '--- job systemd in coda'; systemctl list-jobs --no-pager --no-legend | head -n 30"
+  chk "riavvio di docker su $n concluso entro ${CEPH12_RESTART_TIMEOUT:-300} s" bash -c '! grep -qx "rc=124" <<<"$1"' _ "$LAST"
   chk "docker di nuovo attivo su $n" last_has '^active'
   ceph_node_restarted() {
     local now; now=$(nx "$n" "docker ps --filter name=ceph- --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}}'" 2>/dev/null)
@@ -187,6 +210,9 @@ t_CEPH_12() {
     # FIX: prima il test si fermava qui e lasciava il nodo fuori da Ceph per i test successivi.
     # Ora registra perche' le unita' systemd di cephadm non sono ripartite e prova a riavviarle.
     local fsid; fsid=$(cx "ceph fsid" 2>/dev/null | tail -n1)
+    # FIX (blocco 20): in produzione nessun intervento automatico (reset-failed/avvio del target): solo
+    # evidenze, poi si decide a mano. In lab resta il tentativo, o con CEPH12_RIPRISTINO=yes.
+    [[ $ENV_TYPE == baremetal && ${CEPH12_RIPRISTINO:-no} != yes ]] && fsid=""
     evn "$n" unita_ceph "systemctl list-units --all --no-legend 'ceph-*' ; echo '--- failed:'; systemctl --failed --no-legend 'ceph-*'"
     evn "$n" journal_ceph "for u in \$(systemctl --failed --no-legend --plain 'ceph-*' | awk '{print \$1}'); do echo \"== \$u\"; systemctl show -p NRestarts,Result \"\$u\"; journalctl -u \"\$u\" --since '-10 min' --no-pager | tail -n 15; done"
     if [[ -n $fsid ]]; then
@@ -196,7 +222,15 @@ t_CEPH_12() {
     fi
   fi
   evn "$n" ceph_dopo "docker ps --filter name=ceph- --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}}'"
+  # FIX (blocco 20): il 7/12 in lab dopo il riavvio di Docker i vecchi container Ceph sono rimasti vivi fuori
+  # dal controllo di Docker (processi docker-init orfani): un ceph-mon orfano teneva il lock del database e il
+  # mon nuovo non partiva. Ogni container Ceph ha un solo docker-init: se i processi sono piu' dei container
+  # visibili, ci sono orfani (elenco con ora di avvio nell'evidenza).
+  evn "$n" orfani "$orf"
+  chk "nessun processo Ceph orfano su $n dopo il riavvio di Docker" bash -c '[[ $1 =~ container=([0-9]+)\ docker-init=([0-9]+) ]] && (( BASH_REMATCH[2] <= BASH_REMATCH[1] ))' _ "$LAST"
   evc stato_finale "ceph orch ps --hostname $n --refresh; ceph -s"
+  evc quorum_dopo "ceph mon stat"
+  chk "tutti i mon di nuovo nel quorum" bash -c '[[ $1 =~ e[0-9]+:\ ([0-9]+)\ mons ]] && grep -Eq "quorum ([^ ]+,){$(( BASH_REMATCH[1] - 1 ))}[^ ,]+" <<<"$1"' _ "$LAST"
   if wait_ceph_ok 600; then chk "cluster di nuovo HEALTH_OK" true; else chk "cluster di nuovo HEALTH_OK" false; fi
 }
 
