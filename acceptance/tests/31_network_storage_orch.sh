@@ -629,7 +629,10 @@ lba03_diagnosi() {   # lba03_diagnosi VIP
     if [[ -n $lp && -n $lmac && -n $vmac ]]; then
       # ovn-trace legge il DB sud dai remote del cluster (quelli di ovn-controller): sul socket locale di un
       # follower non si collegherebbe; timeout per non bloccare il test
-      local sb="sb=\$(docker exec openvswitch_vswitchd ovs-vsctl get Open_vSwitch . external_ids:ovn-remote | tr -d '\"'); timeout 30 docker exec ovn_sb_db ovn-trace --db=\"\$sb\""
+      # FIX (blocco 18): in lab ovn-controller usa i relay del DB sud (porta 16641), che non possono essere
+      # leader: ovn-trace falliva con "relay database server cannot be a leader". Si usa il DB sud vero
+      # (porta OVN_SB_PORT, default 6642) sugli stessi indirizzi.
+      local sb="sb=\$(docker exec openvswitch_vswitchd ovs-vsctl get Open_vSwitch . external_ids:ovn-remote | tr -d '\"' | sed -E 's/:(16641|${OVN_SB_RELAY_PORT:-16641})(,|\$)/:${OVN_SB_PORT:-6642}\2/g'); timeout 30 docker exec ovn_sb_db ovn-trace --db=\"\$sb\""
       evn "$c" ovn_trace_arp "$sb --minimal neutron-$nid 'inport==\"$lp\" && eth.src==$lmac && eth.dst==ff:ff:ff:ff:ff:ff && arp.op==1 && arp.sha==$lmac && arp.spa==$lip && arp.tha==00:00:00:00:00:00 && arp.tpa==$vip' 2>&1 | tail -n 40"
       evn "$c" ovn_trace_tcp "$sb --minimal --ct=new neutron-$nid 'inport==\"$lp\" && eth.src==$lmac && eth.dst==$vmac && ip4.src==$lip && ip4.dst==$vip && ip.ttl==64 && tcp.src==40000 && tcp.dst==80' 2>&1 | tail -n 40"
     fi
@@ -641,6 +644,32 @@ lba03_diagnosi() {   # lba03_diagnosi VIP
   else
     note "diagnosi LBA-03: $((2-ok)) membri su 2 non rispondono nemmeno direttamente: web server dei membri o security group, non il load balancer"
   fi
+}
+# FIX (blocco 18): LBA-03 provava il VIP solo da un client nella stessa subnet. La demo (e l'uso reale)
+# passa dal router (FIP -> router -> LB): ora un secondo client, lbr, su un'altra subnet collegata allo
+# stesso router, interroga il VIP. Risultato in LBA03_ROUTED (risposte), 1 se non provato.
+lba03_routed() {   # lba03_routed VIP
+  local vip=$1 gw rid nid sid
+  LBA03_ROUTED=""
+  gw=$(openstack subnet show "$FX_SUB" -f value -c gateway_ip 2>/dev/null)
+  rid=$(openstack port list -f value -c device_id --fixed-ip subnet="$FX_SUB",ip-address="$gw" 2>/dev/null | head -n1)
+  [[ -n $rid ]] || { info "nessun router sulla subnet del VIP: client su un'altra subnet non provato"; return 1; }
+  evo rete_client2 network create "$P-lbnet2" -f value -c id; nid=$LAST
+  [[ $LAST_RC == 0 && -n $nid ]] || return 1
+  res_add network "$nid"
+  evo subnet_client2 subnet create --network "$nid" --subnet-range "${LB_CIDR2:-10.81.0.0/24}" "$P-lbsub2" -f value -c id; sid=$LAST
+  [[ $LAST_RC == 0 && -n $sid ]] || return 1
+  res_add subnet "$sid"
+  evo router_client2 router add subnet "$rid" "$sid"
+  [[ $LAST_RC == 0 ]] || return 1
+  res_add routersub "$rid:$sid"
+  vm_up lbr --net "$P-lbnet2" --host-preferito "${NODES[2]:-${NODES[0]}}" || { info "client lbr non creato: $LAST"; return 1; }
+  wait_for 240 5 vm_exec lbr true "$nid"
+  ev_run vip_da_altra_subnet "5 richieste HTTP al VIP da lbr (altra subnet, tramite il router)" vm_exec lbr \
+    "for k in 1 2 3 4 5; do http_proxy= https_proxy= all_proxy= no_proxy='*' wget -q -O- -T 4 http://$vip/; done 2>&1" "$nid"
+  LBA03_ROUTED=$LAST
+  vm_down lbr
+  return 0
 }
 reg LBA-03 L3 mut octavia
 t_LBA_03() {
@@ -699,6 +728,13 @@ t_LBA_03() {
     chk "risposte da entrambi i membri (w1 e w2)" bash -c 'grep -q "w1" <<<"$1" && grep -q "w2" <<<"$1"' _ "$names"
   else
     note "LBA_DATAPLANE=no: risposte HTTP solo informative ($(grep -c 'w[12]' <<<"$names") su 10)"
+  fi
+  if [[ ${LBA_ROUTED:-yes} == yes ]] && lba03_routed "$vip"; then
+    if [[ ${LBA_DATAPLANE:-yes} == yes ]]; then
+      chk "il VIP risponde a un client su un'altra subnet, tramite il router" bash -c 'grep -q "w[12]" <<<"$1"' _ "$LBA03_ROUTED"
+    else
+      note "LBA_DATAPLANE=no: client su altra subnet $(grep -c 'w[12]' <<<"$LBA03_ROUTED") risposte su 5"
+    fi
   fi
   # DAVE: libera subito le VM di prova: restare vive fino alla cleanup finale
   # puo' far fallire la creazione dell'osservatore MSK-03 sullo stesso compute.

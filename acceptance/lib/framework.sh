@@ -313,6 +313,7 @@ cleanup_one() {   # cleanup_one TIPO IDENTIFICATIVO
 for x in json.load(sys.stdin).get("interfaces_info") or []: print(x.get("subnet_id",""))' 2>/dev/null); do openstack router remove subnet "$i" "$s"; done
                 openstack router delete "$i" ;;
       port)     openstack port delete "$i" ;;
+      routersub) openstack router remove subnet "${i%%:*}" "${i#*:}" ;;   # interfaccia aggiunta a un router (blocco 18)
       subnet)   openstack subnet delete "$i" ;;
       network)  openstack network delete "$i" ;;
       sg)       openstack security group delete "$i" ;;
