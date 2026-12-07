@@ -30,7 +30,7 @@ CEPH-08	Baseline prestazioni	Pool temporaneo bench, rados bench -p bench 30 writ
 CEPH-09	Capacità	ceph df; ceph osd df	Utile circa 0,96 TB, nessun allarme nearfull	9.3 Cluster Ceph (CEPH)
 CEPH-10	Perdita di un OSD	ceph orch daemon stop osd.1, poi start	HEALTH_WARN con PG degradati ma attivi, I/O continuo, rientro in HEALTH_OK	9.3 Cluster Ceph (CEPH)
 CEPH-11	Perdita di un nodo	Spegnere un nodo da BMC, poi riaccenderlo	MON 2 su 3, I/O continuo, recovery completa al ritorno	9.3 Cluster Ceph (CEPH)
-CEPH-12	Riavvio di Docker	systemctl restart docker su un nodo	I demoni Ceph si riavviano automaticamente, senza intervento manuale	9.3 Cluster Ceph (CEPH)
+CEPH-12	Riavvio di Docker	riavvia-docker-ceph su un nodo (procedura sicura: ferma Ceph, riavvia Docker, riavvia Ceph)	I demoni Ceph ripartono senza processi orfani, con tutti i mon nel quorum e il cluster di nuovo HEALTH_OK	9.3 Cluster Ceph (CEPH)
 CEPH-13	OSD cifrati (dm-crypt/LUKS)	ceph orch ls osd --export; lsblk -rn -o NAME,TYPE,FSTYPE e dmsetup ls --target crypt su ogni nodo; ceph config-key ls	Spec con encrypted: true, un mapping crypt per ogni OSD, chiavi LUKS nel config-key store dei MON	9.3 Cluster Ceph (CEPH)
 HA-01	Dimensione del cluster Galera	"docker exec mariadb mysql -uroot -p""$DBPASS"" -e ""SHOW STATUS LIKE 'wsrep_cluster_size'"""	Valore 3	9.4 Control plane in alta disponibilità (HA)
 HA-02	Galera sincronizzato	Stessa query su wsrep_local_state_comment e wsrep_ready	Synced e ON su ogni nodo	9.4 Control plane in alta disponibilità (HA)

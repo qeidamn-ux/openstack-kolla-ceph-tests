@@ -188,15 +188,23 @@ t_CEPH_12() {
   if ! [[ $LAST =~ container=([0-9]+)\ docker-init=([0-9]+) ]] || (( BASH_REMATCH[2] > BASH_REMATCH[1] )); then
     set_status ERROR "processi Ceph orfani gia' presenti su $n: riavvio di Docker non eseguito (vedere orfani_prima)"; return
   fi
+  # FIX (blocco 22): "systemctl restart docker" con Ceph acceso lascia sempre processi Ceph orfani (unita' cephadm
+  # con KillMode=none e "docker run --rm"); il 7/12 in lab il quorum e' stato perso, con o senza drop-in.
+  # Il test ora prova la procedura sicura installata dal 01b (/usr/local/sbin/riavvia-docker-ceph): ferma
+  # ceph-<fsid>.target con Docker acceso, riavvia Docker e riavvia Ceph. Senza procedura il test non tocca nulla.
+  local rd=/usr/local/sbin/riavvia-docker-ceph
+  evn "$n" procedura "ls -l $rd; ls /etc/systemd/system/ceph-*@.service.d/ 2>&1"
+  if ! nx "$n" "test -x $rd" >/dev/null 2>&1; then
+    set_status ERROR "$rd assente su $n (installarlo con il 01b, blocco 22): riavvio di Docker non eseguito"; return
+  fi
+  chk "nessun drop-in 10-docker.conf sulle unita' Ceph di $n (rimosso dal 01b, blocco 22)" bash -c '! grep -q "10-docker.conf" <<<"$1"' _ "$LAST"
   evn "$n" ceph_prima "docker ps --filter name=ceph- --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}}'"
   before=$LAST
   chk "container Ceph presenti su $n prima della prova" test -n "$before"
-  # FIX (blocco 20): il 7/12 in lab (deploy con il drop-in Ceph PartOf=docker.service) CEPH-12 e' rimasto
-  # fermo oltre 20 minuti dentro "systemctl restart docker". Ora il comando ha un limite di
-  # CEPH12_RESTART_TIMEOUT secondi (default 300); se lo supera si salvano i job di systemd ancora in coda
-  # e lo stato delle unita', e il test prosegue (fallisce se docker non e' attivo).
-  evn "$n" docker_restart "timeout ${CEPH12_RESTART_TIMEOUT:-300} systemctl restart docker; echo \"rc=\$?\"; sleep 5; systemctl is-active docker; echo '--- job systemd in coda'; systemctl list-jobs --no-pager --no-legend | head -n 30"
-  chk "riavvio di docker su $n concluso entro ${CEPH12_RESTART_TIMEOUT:-300} s" bash -c '! grep -qx "rc=124" <<<"$1"' _ "$LAST"
+  # La procedura ha i propri limiti di tempo (arresto 300 s, Docker 300 s, ripartenza 600 s); il timeout esterno
+  # (CEPH12_RESTART_TIMEOUT, default 1500 s) evita comunque un blocco del collaudo.
+  evn "$n" riavvio_sicuro "timeout ${CEPH12_RESTART_TIMEOUT:-1500} $rd; echo \"rc=\$?\"; systemctl is-active docker; echo '--- job systemd in coda'; systemctl list-jobs --no-pager --no-legend | head -n 30"
+  chk "procedura di riavvio sicuro di Docker riuscita su $n (rc=0)" last_has '^rc=0$'
   chk "docker di nuovo attivo su $n" last_has '^active'
   ceph_node_restarted() {
     local now; now=$(nx "$n" "docker ps --filter name=ceph- --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.State.StartedAt}}'" 2>/dev/null)
@@ -204,9 +212,9 @@ t_CEPH_12() {
     [[ $(awk '{print $1}' <<<"$now") == "$(awk '{print $1}' <<<"$before")" ]] || return 1
     ! grep -qxFf <(printf '%s\n' "$before") <<<"$now"
   }
-  if wait_for 300 10 ceph_node_restarted; then chk "demoni Ceph di $n riavviati da soli" true; metric "tempo_riavvio_demoni" "$WAITED" s
+  if wait_for 300 10 ceph_node_restarted; then chk "demoni Ceph di $n riavviati" true; metric "tempo_riavvio_demoni" "$WAITED" s
   else
-    chk "demoni Ceph di $n riavviati da soli entro 300 s" false
+    chk "demoni Ceph di $n riavviati entro 300 s" false
     # FIX: prima il test si fermava qui e lasciava il nodo fuori da Ceph per i test successivi.
     # Ora registra perche' le unita' systemd di cephadm non sono ripartite e prova a riavviarle.
     local fsid; fsid=$(cx "ceph fsid" 2>/dev/null | tail -n1)
@@ -227,7 +235,7 @@ t_CEPH_12() {
   # mon nuovo non partiva. Ogni container Ceph ha un solo docker-init: se i processi sono piu' dei container
   # visibili, ci sono orfani (elenco con ora di avvio nell'evidenza).
   evn "$n" orfani "$orf"
-  chk "nessun processo Ceph orfano su $n dopo il riavvio di Docker" bash -c '[[ $1 =~ container=([0-9]+)\ docker-init=([0-9]+) ]] && (( BASH_REMATCH[2] <= BASH_REMATCH[1] ))' _ "$LAST"
+  chk "nessun processo Ceph orfano su $n dopo il riavvio sicuro di Docker" bash -c '[[ $1 =~ container=([0-9]+)\ docker-init=([0-9]+) ]] && (( BASH_REMATCH[2] <= BASH_REMATCH[1] ))' _ "$LAST"
   evc stato_finale "ceph orch ps --hostname $n --refresh; ceph -s"
   evc quorum_dopo "ceph mon stat"
   chk "tutti i mon di nuovo nel quorum" bash -c '[[ $1 =~ e[0-9]+:\ ([0-9]+)\ mons ]] && grep -Eq "quorum ([^ ]+,){$(( BASH_REMATCH[1] - 1 ))}[^ ,]+" <<<"$1"' _ "$LAST"
