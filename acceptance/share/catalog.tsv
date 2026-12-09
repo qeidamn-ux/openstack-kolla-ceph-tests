@@ -17,7 +17,7 @@ NET-07	Perdita di un link	ip link set <porta> down con ping continuo verso un pe
 NET-08	Perdita di uno switch di accesso	Con l'ente di rete, disabilitare le porte verso uno switch di accesso	Tutti i bond restano attivi su un link, API e Ceph senza interruzione	9.2 Rete fisica e logica (NET) [Bare metal]
 NET-09	Separazione del traffico Ceph	tcpdump -ni bond0 -c 20 portrange 6800-7300 durante una scrittura RBD	Nessun pacchetto Ceph su bond0	9.2 Rete fisica e logica (NET) [Bare metal]
 NET-10	VIP e API	ping 10.0.10.100; curl -s http://10.0.10.100:5000/v3	Il VIP risponde e Keystone restituisce il documento JSON di versione	9.2 Rete fisica e logica (NET) [Bare metal]
-NET-11	Gateway di management	ip route; ping 10.0.10.1	Default via management raggiungibile	9.2 Rete fisica e logica (NET) [Bare metal]
+NET-11	Gateway di management e uscita verso internet	ip route; ping 10.0.10.1; ip route get verso 1.1.1.1, quay.io e il proxy	Default via management raggiungibile, nessuna default route su altre interfacce; verso internet (e verso il proxy) il nodo esce dalla VLAN di management con il suo IP di management come sorgente	9.2 Rete fisica e logica (NET) [Bare metal]
 NET-12	Esposizione delle porte API	Da un host della rete tenant, curl su 5000, 9292, 8774, 9696, 8776, 8780, 8004, 9311 e 80	Tutte raggiungibili sul VIP	9.2 Rete fisica e logica (NET) [Bare metal]
 CEPH-01	Salute del cluster	ceph -s	HEALTH_OK, 3 MON in quorum, 2 MGR, 3 OSD up e in	9.3 Cluster Ceph (CEPH)
 CEPH-02	Topologia	ceph osd tree	Tre host con un OSD ciascuno	9.3 Cluster Ceph (CEPH)

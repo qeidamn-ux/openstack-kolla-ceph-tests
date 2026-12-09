@@ -90,6 +90,10 @@ if [[ -z $TOPOLOGY_LIB ]]; then
     [[ -n $_d && -r $_d/lib_topology.sh ]] && TOPOLOGY_LIB=$_d/lib_topology.sh
   done; unset _d
 fi
+# FIX (blocco 26): SUITE_DIR (pacchetto DEPLOY sul nodo di deploy, per MSK-14 e OPS-05) vuoto = cartella in cui
+# e' stato trovato lib_topology.sh. In produzione il 9/12 MSK-14 era SKIP solo perche' SUITE_DIR non era impostato.
+# I test controllano che lo script esista davvero sul nodo di deploy prima di usarlo.
+[[ -z ${SUITE_DIR:-} && -n $TOPOLOGY_LIB && -r $TOPOLOGY_LIB ]] && SUITE_DIR=$(cd "$(dirname "$TOPOLOGY_LIB")" && pwd)
 TOPO_FROM_LIB=0
 map_topology() {
   [[ -n $TOPOLOGY_LIB && -r $TOPOLOGY_LIB ]] || return 0

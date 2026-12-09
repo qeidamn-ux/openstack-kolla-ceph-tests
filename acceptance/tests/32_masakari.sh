@@ -319,11 +319,13 @@ reg MSK-14 L3 safe
 t_MSK_14() {
   msk_ready || return
   [[ -n ${SUITE_DIR:-} ]] || { skip "SUITE_DIR non configurato: impossibile eseguire 04_masakari.sh --verify"; return; }
+  nx "$KOLLA_HOST" "test -f '$SUITE_DIR/04_masakari.sh'" >/dev/null 2>&1 \
+    || { skip "04_masakari.sh non trovato in $SUITE_DIR su $KOLLA_HOST (impostare SUITE_DIR)"; return; }
   local nofence=0
   msk_no_fencing && nofence=1
   local opts=(--verify)
   (( nofence )) && opts+=(--accept-no-fencing)
-  evk verify "cd '$SUITE_DIR' && sudo bash 04_masakari.sh ${opts[*]}"
+  evk verify "cd '$SUITE_DIR' && sudo LAB_MODE=$([[ $ENV_TYPE == lab ]] && echo 1 || echo 0) bash 04_masakari.sh ${opts[*]}"
   chk "04_masakari.sh --verify senza errori" last_rc0
   chk "Masakari operativo" last_has 'Masakari operativo'
   if (( nofence )); then

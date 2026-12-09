@@ -167,6 +167,9 @@ scr01_classify() {  # stdin: righe "indirizzo:porta processo" -> righe "porta_no
   while read -r addr proc; do
     port=${addr##*:}; addr=${addr%:*}; addr=${addr#[}; addr=${addr%]}
     [[ $addr == 127.* || $addr == ::1 || $addr == *%lo ]] && continue
+    # FIX (blocco 26): 35672-35682 sono le porte di distribuzione degli strumenti CLI di RabbitMQ
+    # (rabbitmqctl / rabbitmq-diagnostics dell'healthcheck): aperte per pochi secondi, non sono servizi.
+    [[ $port =~ ^[0-9]+$ ]] && (( port >= 35672 && port <= 35682 )) && continue
     if [[ $addr == "$NET_MGMT".* || $addr == "$VIP" ]]; then port_allowed "$port" || port_allowed "$port" "$MGMT_INTERNAL_PORTS" || echo "$port $addr $proc"
     elif [[ $addr == "$NET_CPUB".* || $addr == "$NET_CCLU".* ]]; then port_allowed "$port" || port_allowed "$port" "$CEPH_NET_PORTS" || echo "$port $addr $proc"
     else port_allowed "$port" || echo "$port $addr $proc"; fi
@@ -182,6 +185,7 @@ t_SCR_01() {
   fi
   for n in "${NODES[@]}"; do
     evn "$n" ss "ss -H -tlnp | awk '{p=\$6; sub(/^users:\\(\\(\"/,\"\",p); sub(/\".*/,\"\",p); print \$4, p}' | sort -u"
+    grep -Eq ':(3567[2-9]|3568[0-2]) ' <<<"$LAST" && info "$n: porta temporanea degli strumenti CLI di RabbitMQ (35672-35682) aperta durante la verifica: non conteggiata"
     out=$(scr01_classify <<<"$LAST" | sort -un | awk -v n="$n" '{printf "%s:%s(%s su %s) ", n, $1, $3, $2}')
     bad+=$out
   done
@@ -360,7 +364,9 @@ t_OPS_04() {
 reg OPS-05 L4 safe
 t_OPS_05() {
   local s=""; [[ -n ${SUITE_DIR:-} ]] && s=$(nx "$KOLLA_HOST" "ls $SUITE_DIR/00_*.sh 2>/dev/null | head -n1")
-  if [[ -n $s ]]; then evk verify "cd $SUITE_DIR && sudo bash $s --verify-only 2>&1 | tail -n 40"; chk "00 --verify-only senza errori" last_rc0
+  # FIX (blocco 26): con "| tail" il codice di uscita era quello di tail (sempre 0); ora pipefail. LAB_MODE
+  # passato esplicitamente (sul nodo non e' esportato): in lab il 00 non deve fare i controlli del ferro.
+  if [[ -n $s ]]; then evk verify "set -o pipefail; cd $SUITE_DIR && sudo LAB_MODE=$([[ $ENV_TYPE == lab ]] && echo 1 || echo 0) bash $s --verify-only 2>&1 | tail -n 40"; chk "00 --verify-only senza errori" last_rc0
   else info "script 00 del pacchetto deploy non trovato sul nodo (SUITE_DIR=${SUITE_DIR:-non impostato}): verifica rapida eseguita con i comandi diretti"; fi
   evc ceph "ceph -s"; chk "Ceph HEALTH_OK" last_has 'HEALTH_OK'
   evo srv compute service list; chk "servizi compute elencati" last_rc0

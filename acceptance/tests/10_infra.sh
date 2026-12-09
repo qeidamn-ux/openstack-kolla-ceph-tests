@@ -319,12 +319,34 @@ t_NET_10() {
 }
 
 reg NET-11 L1 safe
+# FIX (blocco 25): oltre alla default route si controlla da dove il nodo esce davvero verso internet
+# ("ip route get"): verso un indirizzo pubblico, verso quay.io e verso il proxy (se configurato in
+# /etc/environment) l'uscita deve essere l'interfaccia di management ($IFN_MGMT) con l'IP di management
+# del nodo come sorgente. Una seconda default route su un'altra interfaccia (provider, storage) e' KO.
+NET11_DEST=${NET11_DEST:-1.1.1.1}
+NET11_CMD='echo "--- default"; ip -4 route show default
+p=$(. /etc/environment 2>/dev/null; echo "${https_proxy:-${HTTPS_PROXY:-${http_proxy:-${HTTP_PROXY:-}}}}")
+ph=$(echo "$p" | sed -E "s#^[a-zA-Z]+://##; s#^[^@]*@##; s#[:/].*##")
+echo "--- proxy: ${ph:-nessuno}"
+dd="@DEST@ $(getent ahostsv4 quay.io | awk "NR==1{print \$1}")"
+[ -n "$ph" ] && dd="$dd $(getent ahostsv4 "$ph" | awk "NR==1{print \$1}")"
+echo "--- uscita"
+for d in $dd; do case $d in 127.*) continue;; esac; echo "$d => $(ip -4 route get "$d" 2>&1 | head -n1)"; done'
 t_NET_11() {
-  local n
-  for n in "${NODES[@]}"; do
+  local n i src
+  for i in "${!NODES[@]}"; do
+    n=${NODES[$i]}
     evn "$n" route "ip route; ping -c 2 -W 2 $GW_MGMT"
     chk "$n: default via $GW_MGMT" last_has "default via $GW_MGMT"
     chk "$n: gateway di management raggiungibile" last_has '[12] received'
+    src=$(net_ip "$NET_MGMT" "$i")
+    evn "$n" uscita_internet "${NET11_CMD//@DEST@/$NET11_DEST}"
+    chk "$n: ogni default route passa da $GW_MGMT su $IFN_MGMT" bash -c '
+      d=$(awk "/^--- default/{f=1;next} /^---/{f=0} f" <<<"$1")
+      [[ -n $d ]] && ! grep -v -- "via $2 dev $3\b" <<<"$d" | grep -q .' _ "$LAST" "$GW_MGMT" "$IFN_MGMT"
+    chk "$n: verso internet esce da $IFN_MGMT con sorgente $src" bash -c '
+      u=$(awk "/^--- uscita/{f=1;next} f" <<<"$1")
+      [[ -n $u ]] && ! grep -v -- "dev $2 .*src $3\b" <<<"$u" | grep -q .' _ "$LAST" "$IFN_MGMT" "$src"
   done
 }
 

@@ -140,8 +140,21 @@ t_OVN_09() {
   vm_wait_ssh ea 240; ipb=$(vm_ip eb); ipa=$(vm_ip ea)
   ev_run regolare "ping regolare" vm_exec ea "ping -c 3 -W 2 $ipb"
   chk "il traffico regolare passa" last_has ' 0% packet loss'
-  ev_run spoof_ip "ping con IP sorgente falsificato" vm_exec ea "sudo ip addr add 10.77.0.222/24 dev eth0; ping -c 3 -W 2 -I 10.77.0.222 $ipb; sudo ip addr del 10.77.0.222/24 dev eth0"
-  chk "IP falsificato scartato dalla port security" last_has '100% packet loss'
+  # FIX (blocco 26): l'IP falsificato era fisso (10.77.0.222). In produzione il 9/12 la DHCP aveva dato proprio
+  # 10.77.0.222 alla VM eb: la VM ea pingava se stessa e il test dava un falso FAIL. Ora l'IP falsificato e'
+  # il piu' alto della subnet di prova non usato da nessuna porta, diverso da quelli delle due VM.
+  local spoof used
+  used=$(openstack port list --network "$FX_NET" -f value -c "Fixed IP Addresses" 2>/dev/null)
+  spoof=$(python3 -c 'import ipaddress,re,sys
+n=ipaddress.ip_network(sys.argv[1],strict=False); u=set(re.findall(r"\d+\.\d+\.\d+\.\d+",sys.argv[2]))
+print(next((str(h) for h in reversed(list(n.hosts())) if str(h) not in u),""))' "$TEST_CIDR" "$used $ipa $ipb")
+  info "IP sorgente falsificato: ${spoof:-?} (VM ea $ipa, VM eb $ipb)"
+  if [[ -z $spoof || -z $ipb || $spoof == "$ipb" || $spoof == "$ipa" ]]; then
+    chk "IP falsificato libero nella subnet di prova (${spoof:-nessuno})" false
+  else
+    ev_run spoof_ip "ping con IP sorgente falsificato" vm_exec ea "sudo ip addr add $spoof/32 dev eth0; ping -c 3 -W 2 -I $spoof $ipb; sudo ip addr del $spoof/32 dev eth0"
+    chk "IP falsificato scartato dalla port security" last_has '100% packet loss'
+  fi
   ev_run spoof_mac "ping con MAC modificato" vm_exec ea "m=\$(cat /sys/class/net/eth0/address); sudo ip link set eth0 address fa:16:3e:de:ad:01; ping -c 3 -W 2 $ipb; sudo ip link set eth0 address \$m"
   chk "MAC falsificato scartato dalla port security" last_has '100% packet loss'
 }
