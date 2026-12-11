@@ -366,7 +366,10 @@ t_OPS_05() {
   local s=""; [[ -n ${SUITE_DIR:-} ]] && s=$(nx "$KOLLA_HOST" "ls $SUITE_DIR/00_*.sh 2>/dev/null | head -n1")
   # FIX (blocco 26): con "| tail" il codice di uscita era quello di tail (sempre 0); ora pipefail. LAB_MODE
   # passato esplicitamente (sul nodo non e' esportato): in lab il 00 non deve fare i controlli del ferro.
-  if [[ -n $s ]]; then evk verify "set -o pipefail; cd $SUITE_DIR && sudo LAB_MODE=$([[ $ENV_TYPE == lab ]] && echo 1 || echo 0) bash $s --verify-only 2>&1 | tail -n 40"; chk "00 --verify-only senza errori" last_rc0
+  # FIX (blocco 27): con solo le ultime 40 righe il motivo del FAIL del 00 poteva restare fuori dall'evidenza
+  # (produzione 9/12: "1 problema" senza la riga [FAIL] relativa). Ora prima della coda si riportano tutte le
+  # righe [FAIL]/[ERROR]/[WARN] dell'uscita completa (anche quella completa resta sul nodo di deploy).
+  if [[ -n $s ]]; then evk verify "f=/var/tmp/acc_ops05_00_verify.log; cd $SUITE_DIR && sudo LAB_MODE=$([[ $ENV_TYPE == lab ]] && echo 1 || echo 0) bash $s --verify-only >\$f 2>&1; rc=\$?; echo \"--- righe FAIL/ERROR/WARN (uscita completa in \$f)\"; sed 's/\\x1b\\[[0-9;]*m//g' \$f | grep -E '\\[(FAIL|ERROR|WARN)\\]'; echo '--- ultime 40 righe'; tail -n 40 \$f; exit \$rc"; chk "00 --verify-only senza errori" last_rc0
   else info "script 00 del pacchetto deploy non trovato sul nodo (SUITE_DIR=${SUITE_DIR:-non impostato}): verifica rapida eseguita con i comandi diretti"; fi
   evc ceph "ceph -s"; chk "Ceph HEALTH_OK" last_has 'HEALTH_OK'
   evo srv compute service list; chk "servizi compute elencati" last_rc0
